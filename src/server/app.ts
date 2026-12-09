@@ -15,6 +15,9 @@ export const APP_NAME = 'jobvault'
 // GET 이지만 부수 효과가 있는 요청: 에이전트와 브라우저 확인(프로세스를 띄운다), 조사 미리 보기(data 전체를 읽는다), 고친 판 목록(git diff 를 돌린다)
 const SIDE_EFFECT_GET = [/^\/api\/agents$/, /^\/api\/browser$/, /^\/api\/todo$/, /^\/api\/heal\//]
 
+// tailscale serve 같은 프록시 뒤에서 쓸 때 더 허용할 호스트 이름(쉼표로 여럿). 기본은 비어 있다
+const EXTRA_HOSTS = (process.env.JOBVAULT_ALLOWED_HOSTS ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+
 // 이번에 켜진 서버를 가리키는 값과, 지금 붙어 있는 화면 수(실행 스크립트가 창을 새로 열지 정할 때 쓴다)
 const BOOT = `${Date.now()}`
 let liveClients = 0
@@ -29,7 +32,7 @@ export function createApp(vault: Vault, opts: { webDir: string; version: string;
   //    GET 이라도 프로세스를 띄우거나 data 전체를 읽는 요청(SIDE_EFFECT_GET)은 같은 머리글을 요구한다
   app.use('/api/*', async (c, next) => {
     const host = (c.req.header('host') ?? '').replace(/:\d+$/, '')
-    if (host !== '127.0.0.1' && host !== 'localhost') return c.json({ ok: false, message: '허용하지 않은 주소입니다' }, 403)
+    if (host !== '127.0.0.1' && host !== 'localhost' && !EXTRA_HOSTS.includes(host)) return c.json({ ok: false, message: '허용하지 않은 주소입니다' }, 403)
     const needsHeader = c.req.method !== 'GET' || SIDE_EFFECT_GET.some((re) => re.test(c.req.path))
     if (needsHeader && c.req.header('x-jobvault') !== '1') return c.json({ ok: false, message: 'jobvault 화면에서 보낸 요청이 아닙니다' }, 403)
     await next()
