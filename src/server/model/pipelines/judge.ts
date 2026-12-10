@@ -13,7 +13,7 @@ import { type StageCtx, step, forEachItem } from '../stages.ts'
 // 모델이 뽑는 공고 정보. id, url, 출처, postingId, runId, 좌표는 서버가 채우므로 묻지 않는다
 export const judgeJob = z.strictObject({
   title: z.string().min(1),
-  companyName: z.string(),
+  companyName: z.string().min(1),
   companyIdSuggestion: z.string().nullable(),
   companyAddress: z.string().nullable(),
   employmentType: z.enum(['full-time', 'contract', 'intern', 'part-time', 'freelance', 'unknown']),
@@ -77,8 +77,14 @@ export async function judgeItem(ctx: StageCtx, item: InboxItem): Promise<JudgeRe
   const rawPostingId = (file.detail as Record<string, unknown> | null | undefined)?.postingId ?? (file.listItem as Record<string, unknown> | null | undefined)?.postingId
   const postingId = typeof rawPostingId === 'string' && rawPostingId !== '' ? rawPostingId : null
 
-  const foundByName = findCompanyByName(ctx.root, job.companyName)
-  const companyId = foundByName ?? newCompanyId(ctx.root, job.companyIdSuggestion, job.companyName)
+  // 회사 이름: 대기열 상세에 소스별 회사 칸(company, companyName)이 있으면 그 값을 쓴다(사이트 구조화 데이터라 확실하다).
+  // 모델이 빈 이름이나 'REDACTED' 같은 지어낸 이름을 내는 것을 막는다
+  const rawCompanyName = file.detail?.company ?? file.detail?.companyName
+  const inboxCompanyName = typeof rawCompanyName === 'string' ? rawCompanyName.trim() : ''
+  const companyName = inboxCompanyName !== '' ? inboxCompanyName : job.companyName
+
+  const foundByName = findCompanyByName(ctx.root, companyName)
+  const companyId = foundByName ?? newCompanyId(ctx.root, job.companyIdSuggestion, companyName)
   const isNewCompany = foundByName === null && !existsSync(abs(ctx.root, `companies/${companyId}.json`))
 
   const result = ops.addJob(
@@ -86,7 +92,7 @@ export async function judgeItem(ctx: StageCtx, item: InboxItem): Promise<JudgeRe
     {
       title: job.title,
       companyId,
-      companyName: job.companyName,
+      companyName,
       source: { skill: item.skill, site: item.site, url: item.url, postingId },
       employmentType: job.employmentType,
       experience: job.experience,
@@ -106,7 +112,7 @@ export async function judgeItem(ctx: StageCtx, item: InboxItem): Promise<JudgeRe
   )
   // 새 회사이고 주소가 있으면 주소를 판에 저장(기존 회사 주소는 건드리지 않는다)
   if (isNewCompany && job.companyAddress !== null && job.companyAddress.trim() !== '') {
-    ops.upsertCompany(ctx.root, { id: companyId, name: job.companyName, address: { text: job.companyAddress, coords: null } }, ctx.actor)
+    ops.upsertCompany(ctx.root, { id: companyId, name: companyName, address: { text: job.companyAddress, coords: null } }, ctx.actor)
   }
   return { action: result.action, id: result.id }
 }

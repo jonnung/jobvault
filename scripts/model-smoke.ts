@@ -62,6 +62,13 @@ const jobs = ops.loadJobs(root)
 if (jobs.length === 0) fail('jobs/ 에 공고가 없습니다')
 const job = jobs[0] as (typeof jobs)[number]
 
+// (c) 대기열 상세에 넣을 회사 이름·근무지(companies/<companyId>.json, jobs/<id>.json 의 값). 모델이 지어낼 여지를 없앤다
+const companyFile = z.object({ name: z.string().min(1) })
+const company = companyFile.safeParse(readJson(abs(root, `companies/${job.companyId}.json`)))
+if (!company.success) fail(`companies/${job.companyId}.json 을 읽지 못했습니다: 회사 파일이 없거나 이름이 없습니다`)
+const companyName = company.data.name
+const locationText = job.location.text
+
 // ---------------------------------------------------------------- (a) 연결
 
 {
@@ -111,6 +118,8 @@ const job = jobs[0] as (typeof jobs)[number]
     detail: {
       postingId: '99999999',
       title: job.title,
+      company: companyName,
+      locationText,
       summary: job.summary,
       requirements: job.requirements,
     },

@@ -197,6 +197,29 @@ describe('judgeItem', () => {
     expect(existsSync(join(root, 'jobs'))).toBe(false)
   })
 
+  it('companyName이 빈 글이면 규격 검증을 통과하지 못한다', () => {
+    // 실제 모델 검증은 클라이언트가 실패를 받아 다시 묻는다(judgeItem 밖). 여기서는 judgeJob 규격만 확인한다
+    expect(judgeOutput.safeParse(addDecision(modelJob({ companyName: '' }))).success).toBe(false)
+    expect(judgeOutput.safeParse(addDecision(modelJob())).success).toBe(true)
+  })
+
+  it('대기열 상세에 회사 이름 칸이 있으면 모델 값 대신 그 값을 쓴다', async () => {
+    const item = queueItem('q1.json', inboxBody({ detail: { title: 'x', postingId: '1001', company: 'Redacted' } }))
+    const client = new FakeModelClient({ responses: [addDecision(modelJob({ companyName: 'REDACTED' }))] })
+    const result = await judgeItem(ctx(client), item)
+    const job = readJob(result.id)
+    expect(readCompany(job.companyId).name).toBe('Redacted')
+  })
+
+  it('대기열 상세에 회사 이름 칸이 없으면 모델 값(빈 글이면 실패)을 쓴다', async () => {
+    // detail.companyName은 그룹바이·링크에어리, detail.company는 원티드·사람인·잡코리아·점프잇이 내는 칸
+    const item = queueItem('q1.json', inboxBody({ detail: { title: 'x', postingId: '1001', companyName: null } }))
+    const client = new FakeModelClient({ responses: [addDecision(modelJob({ companyName: '모델 회사' }))] })
+    const result = await judgeItem(ctx(client), item)
+    const job = readJob(result.id)
+    expect(readCompany(job.companyId).name).toBe('모델 회사')
+  })
+
   it('deadline.date가 YYYY-MM-DD 형식이 아니면 ModelError output', async () => {
     const item = queueItem('q1.json')
     const client = new FakeModelClient({ responses: [addDecision(modelJob({ deadline: { date: '2026년 12월 31일', rolling: false } }))] })
