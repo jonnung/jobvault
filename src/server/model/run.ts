@@ -1,0 +1,105 @@
+// 조사 단계 조립(docs/model-mode.md §3.7): prepare/find-jobs work, update-jobs work.
+// 파이프라인들(pipelines/)이 stages.ts 를 쓰므로, 조립은 stages.ts 가 아니라 여기에 둔다(순환 피하기).
+// 스크립트 실행·로그인 확인은 deps 로 바꿀 수 있다(시험에서 가짜로 바꾼다).
+import * as ops from '../../core/ops.ts'
+import { computeTodo, type Todo } from '../../core/todo.ts'
+import { ModelError } from './client.ts'
+import { readManualSources } from './pipelines/manual.ts'
+import { judgeAll } from './pipelines/judge.ts'
+import { scoreFit } from './pipelines/fit.ts'
+import { rereadAll } from './pipelines/reread.ts'
+import { researchCompanies, type ResearchDeps } from './pipelines/company.ts'
+import { prepareQuery } from './pipelines/prepare.ts'
+import { type ScriptRunner } from './scripts.ts'
+import { type StageCtx, forEachItem, step } from './stages.ts'
+
+export type ResearchStageDeps = { run?: ScriptRunner; research?: ResearchDeps }
+
+// heal_policy(docs/model-mode.md §1): 모델 실행은 스크립트를 고치지 않는다.
+// 고장 신호마다 failed step 을 남기고 안내만 한다. 나머지 단계는 계속한다.
+export function markHealFailed(ctx: StageCtx, heal: Todo['heal']): void {
+  for (const h of heal) {
+    step(ctx, {
+      skill: h.skill,
+      phase: null,
+      status: 'failed',
+      note: `스크립트 고장(${h.script}): 모델 실행은 고치지 않습니다. 하네스(Claude Code·Codex)로 실행해 고쳐 주세요`,
+    })
+    ctx.log(`${h.skill}/${h.script} 스크립트 고장 신호 ${h.count}건: 모델 실행은 고치지 않고 하네스로 고쳐야 합니다`)
+  }
+}
+
+// 한 단계의 예외는 ModelError/ValidationError 만 로그로 남기고 넘어간다(파이프라인 대부분은 안 던진다).
+// ModelError kind 'aborted' 는 멈추고(return), 그 밖의 예외(프로그램 오류)는 그대로 던진다
+async function guard(ctx: StageCtx, label: string, fn: () => Promise<void>): Promise<'ok' | 'abort' | 'failed'> {
+  try {
+    await fn()
+    return 'ok'
+  } catch (e) {
+    if (e instanceof ModelError) {
+      if (e.kind === 'aborted') return 'abort'
+      ctx.log(`${label} 실패: ${e.message}`)
+      return 'failed'
+    }
+    if (e instanceof ops.ValidationError) {
+      ctx.log(`${label} 실패: ${e.message}`)
+      return 'failed'
+    }
+    throw e
+  }
+}
+
+export async function runResearchStage(
+  ctx: StageCtx,
+  task: 'find-jobs' | 'update-jobs',
+  phase: 'prepare' | 'work',
+  o: { skip: string[]; ids: string[] | null },
+  deps?: ResearchStageDeps,
+): Promise<void> {
+  ctx.log(`모델 실행: ${task} ${phase}`)
+  let todo = computeTodo(ctx.root, ctx.repoRoot, task, { runId: ctx.runId, skip: o.skip, ids: o.ids })
+
+  if (phase === 'prepare') {
+    // prepareQuery 가 소스마다 step(phase 'prepare') running → done/failed 를 남긴다
+    await forEachItem(ctx, '검색 인자 정하기', todo.queryNeeded, (skill) => prepareQuery(ctx, skill))
+    return
+  }
+
+  if (task === 'find-jobs') {
+    markHealFailed(ctx, todo.heal)
+    if (ctx.signal.aborted) return
+    // 1. 스크립트 없는 소스 읽기 → 대기열에 넣은 공고도 judge 되게 todo 를 다시 구한다
+    const r = await guard(ctx, '수동 소스 읽기', () => readManualSources(ctx, todo.manualSources, deps?.run ? { run: deps.run } : undefined).then(() => {}))
+    if (r === 'abort') return
+    todo = computeTodo(ctx.root, ctx.repoRoot, task, { runId: ctx.runId, skip: o.skip, ids: o.ids })
+    if (ctx.signal.aborted) return
+    // 2. 공고 고르기
+    const judged = await guard(ctx, '공고 고르기', async () => {
+      const { created } = await judgeAll(ctx, todo.judge)
+      // 3. 이번에 만든 공고의 적합도(job-fit 스킬, phase 없음)
+      if (created.length > 0) {
+        await forEachItem(ctx, '적합도 매기기', created, async (jobId) => {
+          const result = await scoreFit(ctx, jobId)
+          step(ctx, { skill: 'job-fit', phase: null, status: result === 'scored' ? 'done' : 'skipped', updated: result === 'scored' ? 1 : 0 })
+        })
+      }
+    })
+    if (judged === 'abort') return
+    if (ctx.signal.aborted) return
+    // 4. 회사 조사 대상은 fit 이 끝난 뒤 다시 구한 todo 의 companies(§3.7 4~5단계)
+    todo = computeTodo(ctx.root, ctx.repoRoot, task, { runId: ctx.runId, skip: o.skip, ids: o.ids })
+    if (ctx.signal.aborted) return
+    await guard(ctx, '회사 조사', () => researchCompanies(ctx, todo.companies, deps?.research))
+    return
+  }
+
+  // update-jobs work
+  markHealFailed(ctx, todo.heal)
+  if (ctx.signal.aborted) return
+  await guard(ctx, '다시 읽기', () => rereadAll(ctx, todo.reread, deps?.run ? { run: deps.run } : undefined))
+  if (ctx.signal.aborted) return
+  // rereadAll 뒤 todo 를 다시 구할 필요가 없다: update-jobs 의 companies 는 이번 실행의 runId 와 상관없이
+  //(data 의 회사 파일과 열린 공고) 계산되는데, reread 는 회사 목록을 바꾸지 않는다(공고 칸만 고친다).
+  // fit 은 update-jobs 에 없고, 새 공고도 생기지 않는다. 그래서 같은 todo 의 companies 를 그대로 쓴다
+  await guard(ctx, '회사 조사', () => researchCompanies(ctx, todo.companies, deps?.research))
+}
