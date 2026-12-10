@@ -638,7 +638,8 @@ SCHEMAS: dict[str, dict] = {
     "jobvault_list_jobs": _schema(
         "jobvault_list_jobs",
         "공고 목록을 조건으로 걸러 요약해 본다. 분류(triage), 최소 적합도, 회사, "
-        "검색어로 찾고 적합도 높은 순으로 돌려준다. 상세는 jobvault_get_job을 쓴다.",
+        "검색어로 찾고 적합도 높은 순으로 돌려준다. 상세는 jobvault_get_job을 쓴다. "
+        "Desktop에서는 공고를 소개할 때 회사·제목을 글로 쓴 뒤 다음 줄에 문단 하나로 ::jobvault-job{id=\"<공고 id>\"} 을 쓰면 공고 카드로 그려진다(공고마다 한 줄).",
         {
             "triage": {
                 "type": "string",
@@ -670,7 +671,8 @@ SCHEMAS: dict[str, dict] = {
     "jobvault_get_job": _schema(
         "jobvault_get_job",
         "공고 하나의 상세를 본다. 요건·우대·주요 업무·전형·적합도 근거와 걸리는 점·출처, "
-        "회사 요약(평판·성장성·출퇴근), 연결된 지원 기록. 공고를 소개하거나 지원을 판단할 때 쓴다.",
+        "회사 요약(평판·성장성·출퇴근), 연결된 지원 기록. 공고를 소개하거나 지원을 판단할 때 쓴다. "
+        "Desktop에서는 공고를 소개할 때 회사·제목을 글로 쓴 뒤 다음 줄에 문단 하나로 ::jobvault-job{id=\"<공고 id>\"} 을 쓰면 공고 카드로 그려진다(공고마다 한 줄).",
         {"id": {"type": "string", "description": "공고 id(예: J-0001)"}},
         ["id"],
     ),
