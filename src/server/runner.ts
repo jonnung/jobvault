@@ -12,8 +12,12 @@ import { listSkills, type SkillInfo } from '../core/skills.ts'
 import { computeTodo } from '../core/todo.ts'
 import { notifyRunEnd } from './notifier.ts'
 import { skillScript, trustedSkill } from './healApproval.ts'
-import { resolveModelConfig, readModelSettings } from './model/config.ts'
+import { resolveModelConfig, readModelSettings, type ModelConfig } from './model/config.ts'
 import { hasKey } from './model/keys.ts'
+import { openModel, MODEL_ACTOR } from './model/factory.ts'
+import { type ModelClient } from './model/client.ts'
+import { type StageCtx } from './model/stages.ts'
+import { runResearchStage, runSingleTask } from './model/run.ts'
 
 export type AgentId = 'claude-code' | 'codex' | 'model'
 // 프로세스를 띄우는 하네스만 가르는 타입. 모델은 프로세스를 띄우지 않으므로 여기에 없다
@@ -273,10 +277,12 @@ export function commandFor(agent: AgentId, prompt: string, repoRoot: string, roo
   }
 }
 
-// 실행 하나가 띄운 프로세스들. 출퇴근 재기는 에이전트 단계와 함께 돌 수 있어 여럿이다
-type Active = { children: Set<ChildProcess>; runId: string; stopped?: boolean }
+// 실행 하나가 띄운 프로세스들. 출퇴근 재기는 에이전트 단계와 함께 돌 수 있어 여럿이다.
+// abort 는 모델 실행 단계의 취소(signal)다: killAll 이 멈출 때 함께 abort 한다
+type Active = { children: Set<ChildProcess>; runId: string; stopped?: boolean; abort?: AbortController }
 
 function killAll(a: Active) {
+  a.abort?.abort()
   for (const c of a.children) {
     c.kill('SIGTERM')
     setTimeout(() => c.kill('SIGKILL'), 5000).unref()
@@ -302,10 +308,14 @@ export function enabledSkills(root: string, repoRoot: string, kind: SkillInfo['k
 }
 
 export function startAgentRun(opts: { root: string; repoRoot: string; agent: AgentId; task: Task; skills?: string[]; target?: string | null; note?: string | null; skipLogin?: string[] }): { id: string } {
-  const agents = detectAgents(false, opts.root)
+  const agents = opts.agent === 'model' ? [modelAgentInfo(opts.root)] : detectAgents(false, opts.root)
   const info = agents.find((a) => a.id === opts.agent)
   if (!info?.installed) throw new RunError('agent-missing', `${info?.label ?? opts.agent}를 찾지 못했습니다. 설치한 뒤 다시 해 주세요.`)
   if (!info.ready) throw new RunError('agent-not-subscribed', `${info.label}: ${info.note}`)
+  // 모델 클라이언트는 실행 기록·하트비트 전에 연다(여기서 던지면 열린 기록이 없다).
+  // modelAgentInfo.ready 와 같은 조건이라(model 설정 있고 키 존재 또는 openai-compatible) null 과 ready 는 동시에 갈리지 않는다
+  const opened = opts.agent === 'model' ? openModel(opts.root) : null
+  if (opts.agent === 'model' && opened === null) throw new RunError('agent-not-ready', 'AI 모델 직접 호출: 설정을 정한 뒤 다시 해 주세요')
   if ([...active.values()].length > 0) throw new RunError('busy', '이미 실행 중인 일이 있습니다. 끝나거나 멈춘 뒤 다시 해 주세요.')
 
   const kind = opts.task === 'research-company' ? 'company' : null
@@ -313,6 +323,7 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
   const skills = chosen.filter((x) => !(opts.skipLogin ?? []).includes(x))
   if (kind && skills.length === 0) throw new RunError('no-skills', '켜 둔 조사 스킬이 없습니다. 조사 소스에서 먼저 켜 주세요.')
 
+  // commute·회사 소스 스킬은 ego-browser 를 쓴다(src/shared/webRead.ts). 모델 실행도 브라우저 검사를 통과해야 한다
   const byName = new Map(listSkills(opts.repoRoot).map((x) => [x.name, x]))
   const needsBrowser = opts.task === 'commute' || skills.some((n) => byName.get(n)?.needs.includes('browser'))
   if (needsBrowser && !detectBrowser(true).installed) {
@@ -323,6 +334,30 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
   const id = startRunOrBusy(opts.root, { mode: 'button', agent: opts.agent, task: opts.task, skills })
   rememberBaseline(id, before)
   startHeartbeat(opts.root, id)
+  if (opts.agent === 'model' && opened !== null) {
+    const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
+    const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text }) + '\n')
+    note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
+    const abort = new AbortController()
+    // stopRun 이 killAll 을 부르므로 abort 가 전파된다. entry.stopped 이면 'stopped'로 닫는다
+    const entry: Active = { children: new Set(), runId: id, stopped: false, abort }
+    active.set(id, entry)
+    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: MODEL_ACTOR, client: opened.client, log: note, signal: abort.signal }
+    void (async () => {
+      let e: unknown = null
+      try {
+        await runSingleTask(ctx, opts.task, { target: opts.target ?? null, note: opts.note ?? null, skills }, { commute: (ids) => machineCommute(ids, opts.root, opts.repoRoot, id, entry, note) })
+      } catch (err) {
+        e = err
+      }
+      active.delete(id)
+      log.end(() => {
+        const msg = e instanceof Error ? e.message : String(e)
+        closeIfOpen(opts.root, id, entry.stopped || abort.signal.aborted ? 'stopped' : e === null ? 'done' : 'failed', e === null ? [] : [entry.stopped || abort.signal.aborted ? '사용자가 멈췄습니다' : msg])
+      })
+    })()
+    return { id }
+  }
   const prompt = buildPrompt(id, opts.task, skills, opts.target ?? null, opts.root, opts.note ?? null, opts.repoRoot)
   const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task)
   const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
@@ -350,6 +385,27 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
     closeIfOpen(opts.root, id, 'failed', [`에이전트를 실행하지 못했습니다: ${e.message}`])
   })
   return { id }
+}
+
+// 출퇴근 기계 단계(scripts/commute.ts)를 돌린다. startAgentRun 의 모델 실행이 commute 작업에 넘기는 함수.
+// startResearch 의 machine 과 같은 방식: stderr 진행 줄은 남기고, entry.stopped 이면 멈춤으로 본다.
+// commute.ts 는 JOBVAULT_DATA 로 data 폴더를 정하므로 root 를 넘긴다
+function machineCommute(ids: string[] | null, root: string, repoRoot: string, runId: string, entry: Active, onLine: (line: string) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (entry.stopped) return reject(new Error('stopped'))
+    const args = [join(repoRoot, 'scripts', 'commute.ts'), '--run', runId, ...(ids ? ['--ids', ids.join(',')] : [])]
+    const child = spawn(process.execPath, args, { cwd: repoRoot, env: agentEnv({ JOBVAULT_ACTOR: 'system', JOBVAULT_RUN_ID: runId, JOBVAULT_DATA: root }), stdio: ['ignore', 'pipe', 'pipe'] })
+    entry.children.add(child)
+    let buf = ''
+    child.stderr?.on('data', (d: Buffer) => {
+      buf += d.toString()
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const l of lines) if (l.trim()) onLine(l.replace(/^(collect|refresh|commute)\s+/, ''))
+    })
+    child.on('close', (code) => { entry.children.delete(child); code === 0 || entry.stopped ? resolve() : reject(new Error(`기계 단계가 종료 코드 ${code}로 끝났습니다`)) })
+    child.on('error', (e) => { entry.children.delete(child); reject(e) })
+  })
 }
 
 // 로그 끝에서 에이전트가 낸 오류 문장을 찾는다(Claude Code의 result, Codex의 error, turn.failed)
@@ -565,6 +621,13 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
   if (!detectBrowser(true).installed) {
     throw new RunError('browser-missing', 'ego lite를 찾지 못했습니다. 조사에는 ego lite가 있어야 합니다. 설치 방법은 docs/ego-lite.md에 있습니다.')
   }
+  // 모델 실행은 프로세스를 띄우지 않는다. 클라이언트를 먼저 열고(modelStage 참고) 단계마다 runResearchStage 가 돌린다
+  let opened: { cfg: ModelConfig; client: ModelClient } | null = null
+  const modelNote = (text: string) => { pendingNote?.(text) }
+  if (opts.agent === 'model') {
+    opened = openModel(opts.root, { log: modelNote })
+    if (opened === null) throw new RunError('agent-not-ready', 'AI 모델 직접 호출: 설정을 정한 뒤 다시 해 주세요')
+  }
   const info = detectAgents(false, opts.root).find((a) => a.id === opts.agent)
   const agentReady = Boolean(info?.ready)
   if (opts.task === 'find-jobs' && !agentReady) throw new RunError('agent-not-ready', `${info?.label ?? opts.agent}: ${info?.note ?? '에이전트를 쓸 수 없습니다'}`)
@@ -577,12 +640,16 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
   const id = startRunOrBusy(opts.root, { mode: 'button', agent: opts.agent, task: opts.task, skills: [] })
   rememberBaseline(id, before)
   startHeartbeat(opts.root, id)
-  const entry: Active = { children: new Set(), runId: id }
+  let pendingNote: ((text: string) => void) | null = null
+  const abort = new AbortController()
+  const entry: Active = { children: new Set(), runId: id, abort }
   active.set(id, entry)
   const logPath = join(opts.root, 'runs', `${id}.log`)
   const log = createWriteStream(logPath, { flags: 'a' })
   const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text }) + '\n')
   const env = agentEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root })
+  pendingNote = note
+  if (opened !== null) note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
 
   // 기계 단계: 진행 줄(표준 오류)을 실행 기록에 한 줄씩 남긴다
   const machine = (args: string[]) => new Promise<void>((resolve, reject) => {
@@ -618,6 +685,14 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
     child.on('error', (e) => { entry.children.delete(child); reject(e) })
   })
 
+  // 모델 실행 단계(docs/model-mode.md §3.7): 자식 프로세스 대신 서버가 runResearchStage 를 돌린다.
+  // actor 는 MODEL_ACTOR('agent:model'). abort 는 entry.abort 라 stopRun 이 멈추면 signal 이 끊긴다
+  const modelStage = (phase: 'prepare' | 'work'): Promise<void> => {
+    if (entry.stopped) return Promise.reject(new Error('stopped'))
+    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: MODEL_ACTOR, client: opened!.client, log: note, signal: abort.signal }
+    return runResearchStage(ctx, opts.task, phase, { skip, ids: opts.ids ?? null })
+  }
+  const judgeStage = (prompt: string, phase: 'prepare' | 'work'): Promise<void> => (opts.agent === 'model' ? modelStage(phase) : agentStage(prompt))
   const todo = () => computeTodo(opts.root, opts.repoRoot, opts.task, { runId: id, skip, ids: opts.ids ?? null })
 
   void (async () => {
@@ -626,7 +701,7 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
         const first = todo()
         if (first.queryNeeded.length > 0) {
           note(`검색 인자를 정합니다: ${first.queryNeeded.join(', ')}`)
-          await agentStage(preparePrompt(id, opts.root, first.queryNeeded, skip, opts.repoRoot))
+          await judgeStage(preparePrompt(id, opts.root, first.queryNeeded, skip, opts.repoRoot), 'prepare')
         }
         note('사이트를 읽습니다')
         await machine([join(opts.repoRoot, 'scripts', 'research.ts'), 'find-jobs', '--run', id])
@@ -646,7 +721,7 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
           note(`출퇴근을 잽니다(에이전트와 함께): ${early.length}곳`)
           measuring.catch(() => { /* 아래에서 기다릴 때 다룬다 */ })
         }
-        await agentStage(workPrompt(id, opts.task, opts.root, skip, opts.repoRoot))
+        await judgeStage(workPrompt(id, opts.task, opts.root, skip, opts.repoRoot), 'work')
         if (measuring) await measuring
       } else {
         note('에이전트가 할 일이 없어 에이전트를 띄우지 않았습니다')

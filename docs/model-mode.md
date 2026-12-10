@@ -196,7 +196,9 @@ export function newCompanyId(root: string, suggestion: string | null, name: stri
   - 아니면 이름을 ASCII 소문자로 바꿔 쓸 수 있는 부분을 쓰고, 남는 게 없으면 `company-<sha1(name) 앞 6자>` 로 만든다.
   - 이미 있는 id면 `-2`, `-3` 을 붙인다.
 
-### 3.7 `stages.ts`와 `pipelines/`
+### 3.7 `stages.ts`와 `pipelines/`(조립은 `run.ts`)
+
+`runResearchStage` 와 `runSingleTask` 는 `stages.ts` 가 아니라 `src/server/model/run.ts` 에 있다. 파이프라인들(`pipelines/`)이 `stages.ts` 를 쓰므로 조립을 stages.ts 에 두면 순환 import 가 된다.
 
 ```ts
 export type StageCtx = {

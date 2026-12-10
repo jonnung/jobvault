@@ -333,15 +333,13 @@ export async function updateApplication(ctx: StageCtx, appId: string, note: stri
     patch.events = [...app.events, { at: now.iso, title: ev.title.trim(), note: ev.note, tone: ev.tone }]
   }
 
-  if (Object.keys(patch).length === 0) {
-    ctx.log(`지원 기록 갱신 ${appId}: 바꿀 칸이 없어 쓰지 않았습니다`)
-    return
-  }
-  ops.setApplication(ctx.root, appId, patch, ctx.actor)
+  // 「회고 초안 맡기기」(이미 closed 인 지원에 회고 메모): 모델이 바꿀 칸이 없어도 회고가 없으면
+  // 회고 초안을 쓴다. closed 여부는 모델이 준 stage(out.stage, 있으면 그 값)로 본다
+  const writePatch = Object.keys(patch).length > 0
+  const afterStage = out.stage ?? app.stage
+  if (writePatch) ops.setApplication(ctx.root, appId, patch, ctx.actor)
 
-  // 결과가 closed가 됐고 회고가 없으면 회고 초안도 쓴다
-  const after = loadApp(ctx.root, appId)
-  if (after.stage === 'closed' && after.retro === null) {
+  if (afterStage === 'closed' && app.retro === null) {
     const retro = await ctx.client.callJson({
       label: `지원 회고 ${appId}`,
       system: [COMMON_RULES, skillSection(ctx.repoRoot, 'retrospective', '순서')].join('\n\n'),

@@ -249,6 +249,25 @@ describe('updateApplication', () => {
     expect(client.calls).toHaveLength(1)
     expect(readJson(`applications/${id}.json`).retro).toMatchObject({ worked: ['기존 회고'] })
   })
+
+  it('patch가 없어도(out.stage null) closed 라면 회고 초안을 쓴다', async () => {
+    const id = addApp()
+    ops.setApplication(root, id, { stage: 'closed' }, actor)
+    const client = new FakeModelClient({ responses: [
+      {
+        stage: null, stageNote: null, appliedAt: null, channel: null, contact: null, expectedSalary: null,
+        next: null, clearNext: false,
+        event: { present: false, value: null },
+        result: null,
+      },
+      { worked: ['면접까지 갔다'], improve: [], lessons: ['질문 준비'] },
+    ] })
+    await updateApplication(ctx(client), id, '면접 전에 취소했어요')
+    const app = readJson(`applications/${id}.json`)
+    expect(app.stage).toBe('closed')
+    expect(app.retro).toEqual({ worked: ['면접까지 갔다'], improve: [], lessons: ['질문 준비'] })
+    expect(client.calls.map((c) => c.schemaName)).toEqual(['update_application_output', 'retro_output'])
+  })
 })
 
 describe('prepApplication', () => {

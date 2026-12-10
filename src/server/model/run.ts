@@ -2,11 +2,14 @@
 // 파이프라인들(pipelines/)이 stages.ts 를 쓰므로, 조립은 stages.ts 가 아니라 여기에 둔다(순환 피하기).
 // 스크립트 실행·로그인 확인은 deps 로 바꿀 수 있다(시험에서 가짜로 바꾼다).
 import * as ops from '../../core/ops.ts'
-import { computeTodo, type Todo } from '../../core/todo.ts'
+import * as s from '../../shared/schema/index.ts'
+import { abs, readJson } from '../../core/store.ts'
+import { computeTodo, type CompanyTodo, type Todo } from '../../core/todo.ts'
 import { ModelError } from './client.ts'
 import { readManualSources } from './pipelines/manual.ts'
 import { judgeAll } from './pipelines/judge.ts'
 import { scoreFit } from './pipelines/fit.ts'
+import { importResume, prepApplication, updateApplication } from './pipelines/single.ts'
 import { rereadAll } from './pipelines/reread.ts'
 import { researchCompanies, type ResearchDeps } from './pipelines/company.ts'
 import { prepareQuery } from './pipelines/prepare.ts'
@@ -14,6 +17,10 @@ import { type ScriptRunner } from './scripts.ts'
 import { type StageCtx, forEachItem, step } from './stages.ts'
 
 export type ResearchStageDeps = { run?: ScriptRunner; research?: ResearchDeps }
+export type SingleTaskDeps = ResearchStageDeps & {
+  extractText?: (file: string) => Promise<string | null>
+  commute?: (ids: string[] | null) => Promise<void>
+}
 
 // heal_policy(docs/model-mode.md §1): 모델 실행은 스크립트를 고치지 않는다.
 // 고장 신호마다 failed step 을 남기고 안내만 한다. 나머지 단계는 계속한다.
@@ -102,4 +109,44 @@ export async function runResearchStage(
   //(data 의 회사 파일과 열린 공고) 계산되는데, reread 는 회사 목록을 바꾸지 않는다(공고 칸만 고친다).
   // fit 은 update-jobs 에 없고, 새 공고도 생기지 않는다. 그래서 같은 todo 의 companies 를 그대로 쓴다
   await guard(ctx, '회사 조사', () => researchCompanies(ctx, todo.companies, deps?.research))
+}
+
+// 단일 작업 조립(docs/model-mode.md §3.7): runner 의 startAgentRun 이 부른다(task 값은 runner 의 Task 와 같다).
+// commute 는 모델을 쓰지 않고 deps.commute(기계가 scripts/commute.ts 를 돌린다)만 부른다.
+export async function runSingleTask(
+  ctx: StageCtx,
+  task: 'research-company' | 'import-resume' | 'commute' | 'update-application' | 'prep-application',
+  o: { target: string | null; note: string | null; skills: string[] },
+  deps?: SingleTaskDeps,
+): Promise<void> {
+  switch (task) {
+    case 'import-resume':
+      await importResume(ctx, deps?.extractText === undefined ? undefined : { extractText: deps.extractText })
+      return
+    case 'update-application': {
+      if (o.target === null) throw new ops.ValidationError('지원 기록', [{ path: 'target', message: '대상 지원을 정해 주세요' }])
+      if (o.note === null) throw new ops.ValidationError('지원 기록', [{ path: 'note', message: '사용자가 적은 내용이 없습니다' }])
+      await updateApplication(ctx, o.target, o.note)
+      return
+    }
+    case 'prep-application': {
+      if (o.target === null) throw new ops.ValidationError('지원 기록', [{ path: 'target', message: '대상 지원을 정해 주세요' }])
+      await prepApplication(ctx, o.target)
+      return
+    }
+    case 'research-company': {
+      if (o.target === null) throw new ops.ValidationError('회사', [{ path: 'target', message: '조사할 회사를 정해 주세요' }])
+      // todo 는 runResearchStage 의 computeTodo 와 같은 모양: 회사 파일에서 이름을 읽어 소스마다 하나
+      const company = s.company.parse(readJson(abs(ctx.root, `companies/${o.target}.json`)))
+      const todos: CompanyTodo[] = o.skills.map((skill) => ({ id: company.id, name: company.name, skill, reason: 'missing' }))
+      await researchCompanies(ctx, todos, deps?.research)
+      return
+    }
+    case 'commute': {
+      // 모델 없이 기계 단계만(docs/model-mode.md §3.7). runner 가 scripts/commute.ts 를 돌리는 함수를 넘긴다
+      if (!deps?.commute) throw new Error('출퇴근 기계 단계를 넘기지 않았습니다')
+      await deps.commute(o.target === null ? null : [o.target])
+      return
+    }
+  }
 }
