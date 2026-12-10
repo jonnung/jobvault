@@ -1,0 +1,9 @@
+{
+  "name": "jobvault",
+  "label": "jobvault",
+  "description": "jobvault 서버(취업 준비 도구)로 가는 얇은 프록시. Desktop 화면이 쓴다.",
+  "version": "0.1.0",
+  "icon": "Briefcase",
+  "tab": {"hidden": true},
+  "api": "plugin_api.py"
+}
