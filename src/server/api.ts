@@ -17,8 +17,10 @@ import { measureCommuteDetail, measuringCompanies } from './commute.ts'
 import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS, invalidateAgents } from './runner.ts'
 import { approveLocalSkill, revokeLocalSkill, localOverrides, trustedSkill, ApprovalMismatch } from './healApproval.ts'
 import { resolveModelConfig, readModelSettings } from './model/config.ts'
-import { hasKey, writeKey } from './model/keys.ts'
+import { readKey, hasKey, writeKey } from './model/keys.ts'
 import { limiterFor } from './model/limiter.ts'
+import { ModelError } from './model/client.ts'
+import { openModel } from './model/factory.ts'
 
 const BY = 'user'
 
@@ -322,6 +324,41 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
     writeKey(b.provider, key === null || key === '' ? null : key)
     invalidateAgents()
     return c.json({ ok: true, keySet: hasKey(b.provider) })
+  })
+
+  // 연결 시험(§5): 작은 callJson 한 번을 실제로 보내고 { ok, ms, error? } 로 돌려준다. 실행 기록을 만들지 않는다.
+  // 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 호출 전에 거절한다.
+  // ModelError 의 글에 저장된 키 값이 섞일 수 있으니 응답에서 '*' 로 가린다(키 값은 어떤 응답에도 넣지 않는다).
+  app.post('/api/model/test', async (c) => {
+    const opened = openModel(root)
+    if (!opened) return c.json({ ok: false, ms: 0, error: '설정 › AI 모델에서 공급자와 모델을 정해 주세요' }, 400)
+    const { cfg, client } = opened
+    const key = hasKey(cfg.provider) ? readKey(cfg.provider) : null
+    if ((cfg.provider === 'anthropic' || cfg.provider === 'openai') && key === null) {
+      return c.json({ ok: false, ms: 0, error: '키를 저장해 주세요' }, 400)
+    }
+    const started = Date.now()
+    try {
+      await client.callJson({
+        label: '연결 시험',
+        system: '너는 연결 시험에 답한다. 요청한 JSON만 낸다.',
+        user: '{"ok": true} 를 그대로 내라.',
+        schema: z.strictObject({ ok: z.boolean() }),
+        schemaName: 'connection_test',
+        maxTokens: 200,
+        signal: AbortSignal.timeout(60_000),
+      })
+      return c.json({ ok: true, ms: Date.now() - started })
+    } catch (e) {
+      const ms = Date.now() - started
+      if (e instanceof ModelError) {
+        const text = `${e.kind}: ${e.message}`
+        const error = key !== null ? text.split(key).join('***') : text
+        return c.json({ ok: false, ms, error })
+      }
+      // ModelError 밖의 실패는 kind 를 붙일 수 없으니 일반적인 문구로
+      return c.json({ ok: false, ms, error: '요청 실패' })
+    }
   })
 
   // 실행 기록을 사람이 읽을 줄로(화면이 진행 중에 몇 초마다 다시 읽는다)

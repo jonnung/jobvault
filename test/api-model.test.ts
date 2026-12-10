@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as ops from '../src/core/ops.ts'
@@ -107,4 +107,61 @@ describe('PUT /api/model/key', () => {
     const res = await app.request('/api/model/key', { method: 'PUT', headers: local, body: JSON.stringify({ provider: 'openai', key: 'sk-fake' }) })
     expect(res.status).toBe(403)
   })
+})
+describe('POST /api/model/test', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('설정이 없으면 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/test', { method: 'POST', headers: fromScreen, body: '{}' })
+    expect(res.status).toBe(400)
+    const j = (await res.json()) as { ok: boolean; ms: number; error: string }
+    expect(j).toEqual({ ok: false, ms: 0, error: '설정 › AI 모델에서 공급자와 모델을 정해 주세요' })
+  })
+
+  it('anthropic 인데 키가 없으면 400', async () => {
+    const { app } = setup()
+    await saveModel(app, { provider: 'anthropic', baseUrl: null, model: 'claude-opus-5-5', maxConcurrent: null, maxInflightTokens: null, requestsPerMinute: null, timeoutSec: null })
+    const res = await app.request('/api/model/test', { method: 'POST', headers: fromScreen, body: '{}' })
+    expect(res.status).toBe(400)
+    const j = (await res.json()) as { ok: boolean; ms: number; error: string }
+    expect(j).toEqual({ ok: false, ms: 0, error: '키를 저장해 주세요' })
+  })
+
+  it('openai-compatible 성공은 { ok: true, ms }', async () => {
+    const { app } = setup()
+    await saveModel(app, { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9000/v1', model: 'qwen3', maxConcurrent: null, maxInflightTokens: null, requestsPerMinute: null, timeoutSec: null })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    )
+    const res = await app.request('/api/model/test', { method: 'POST', headers: fromScreen, body: '{}' })
+    expect(res.status).toBe(200)
+    const j = (await res.json()) as { ok: boolean; ms: number }
+    expect(j.ok).toBe(true)
+    expect(typeof j.ms).toBe('number')
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    // 요청이 연결 시험용 schemaName 과 모델을 썼는지
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    const body = JSON.parse(String(init.body)) as { model: string; response_format: { json_schema: { name: string } } }
+    expect(body.model).toBe('qwen3')
+    expect(body.response_format.json_schema.name).toBe('connection_test')
+  })
+
+  it('모델 오류는 { ok: false, error } 이고 응답에 키 문자열이 없다', async () => {
+    const { app } = setup()
+    await saveModel(app, { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9000/v1', model: 'qwen3', maxConcurrent: null, maxInflightTokens: null, requestsPerMinute: null, timeoutSec: null })
+    const fakeKey = 'sk-local-fake-key-1234'
+    writeFileSync(keysFile, JSON.stringify({ 'openai-compatible': fakeKey }) + '\n')
+    // 네트워크 오류는 재시도 대상이라 가짜 fetch 가 던진다(4번까지 시도 후 network ModelError)
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'))
+    const res = await app.request('/api/model/test', { method: 'POST', headers: fromScreen, body: '{}' })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const j = JSON.parse(text) as { ok: boolean; ms: number; error: string }
+    expect(j.ok).toBe(false)
+    expect(j.error).toContain('network')
+    expect(text).not.toContain(fakeKey)
+  }, 30_000)
 })
