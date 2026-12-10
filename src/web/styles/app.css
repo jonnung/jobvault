@@ -555,4 +555,10 @@
   .app-diff__line--del { background: var(--danger-soft); color: var(--danger-text); }
   .app-diff__line--hunk { color: var(--info-text); }
   .app-diff__line--meta { color: var(--text-3); }
+
+  /* AI 모델 직접 호출 설정 */
+  .app-model { display: flex; flex-direction: column; gap: var(--space-16); }
+  .app-model__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12) var(--space-16); }
+  @media (max-width: 560px) { .app-model__grid { grid-template-columns: minmax(0, 1fr); } }
+  .app-model__key { max-width: 320px; }
 }

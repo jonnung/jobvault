@@ -216,26 +216,29 @@ const AUTH_BADGE = {
 // 설치 안내 문서. 설치 명령과 로그인 방법은 서버가 note에 적어 준다
 const INSTALL_DOC: Record<string, string> = { 'claude-code': 'https://docs.claude.com/claude-code', codex: 'https://github.com/openai/codex' }
 
-// 이 컴퓨터의 에이전트 고르기. 설치돼 있고 구독 계정으로 로그인된 것만 고를 수 있다
+// 이 컴퓨터의 에이전트 고르기. 하네스는 설치돼 있고 로그인된 것만, 모델 직접 호출은 설정이 된 것만 고를 수 있다
 export function AgentPicker({ agents, agent, onPick, onRecheck, legend = '어떤 에이전트로 할까요?' }: { agents: AgentInfo[] | null; agent: string; onPick: (id: string) => void; onRecheck: () => void; legend?: string }) {
   return (
     <fieldset className="ui-selectable-card-group">
       <legend>{legend}</legend>
       {agents === null ? <div className="ui-skeleton" style={{ height: 64 }} /> : agents.map((a) => {
-        const [tone, text] = a.installed ? AUTH_BADGE[a.auth] : (['neutral', '찾지 못함'] as const)
+        const badge = a.id === 'model'
+          ? (a.ready ? (['success', '준비됨'] as const) : (['warning', '설정 필요'] as const))
+          : a.installed ? AUTH_BADGE[a.auth] : (['neutral', '찾지 못함'] as const)
+        const [tone, text] = badge
         return (
           <label className="ui-selectable-card" key={a.id}>
             <input className="ui-selectable-card__input" type="radio" name="run-agent" value={a.id} checked={agent === a.id} disabled={!a.ready} onChange={() => onPick(a.id)} />
             <span className="ui-selectable-card__body">
               <span className="ui-selectable-card__head">{a.label} <Badge tone={tone}>{text}</Badge></span>
-              <span className="ui-selectable-card__desc">{[a.version ? `버전 ${a.version}` : null, a.ready ? null : a.note].filter(Boolean).join('. ')}{!a.installed && INSTALL_DOC[a.id] ? <> <a className="app-link-text" href={INSTALL_DOC[a.id]} target="_blank" rel="noreferrer noopener">설치 안내</a></> : null}</span>
+              <span className="ui-selectable-card__desc">{[a.version ? `버전 ${a.version}` : null, a.ready ? null : a.note].filter(Boolean).join('. ')}{!a.installed && INSTALL_DOC[a.id] ? <> <a className="app-link-text" href={INSTALL_DOC[a.id]} target="_blank" rel="noreferrer noopener">설치 안내</a></> : null}{a.id === 'model' && !a.ready ? <> <a className="app-link-text" href="#/sources">설정 열기</a></> : null}</span>
             </span>
             <span className="ui-selectable-card__mark" aria-hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg></span>
           </label>
         )
       })}
       {agents && agents.some((a) => !a.ready) ? (
-        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} onClick={onRecheck}><ArrowClockwise size={14} aria-hidden />{agents.some((a) => a.installed) ? '로그인했습니다, 다시 확인' : '설치했습니다, 다시 확인'}</button>
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} onClick={onRecheck}><ArrowClockwise size={14} aria-hidden />{agents.filter((a) => a.id !== 'model').some((a) => a.installed) ? '로그인했습니다, 다시 확인' : '설치했습니다, 다시 확인'}</button>
       ) : null}
     </fieldset>
   )

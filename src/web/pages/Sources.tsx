@@ -1,6 +1,7 @@
 // 조사 설정: 켜고 끄고 더하는 것만 있다. 조사 실행은 위쪽 막대의 「새 공고 찾기」와 「공고 업데이트」 두 가지뿐이다.
 //   공고 소스        사이트마다 켜기, 정렬, 사이트마다 새 공고 수
 //   회사 채용 사이트  회사마다 채용 페이지(입력 하나로 더하기, 열린 공고 수, 찾은 주소 확인)
+//   AI 모델 직접 호출  공급자·모델·키와 동시 한도. 서버가 모델을 직접 부르는 실행 방식(docs/model-mode.md)
 //   회사 평판과 정보  블라인드, 잡플래닛, 공개 정보. 켜 두면 공고 업데이트 때 아직 조사하지 않은 회사를 채운다
 import { useEffect, useState } from 'react'
 import type { VaultState } from '../lib/types.ts'
@@ -12,6 +13,7 @@ import { useSkills } from '../components/skills/useSkills.ts'
 import { SkillGrid } from '../components/skills/SkillGrid.tsx'
 import { HealApproval } from '../components/skills/HealApproval.tsx'
 import { CareerSites, CAREER_SKILL } from '../components/skills/CareerSites.tsx'
+import { ModelSettings } from '../components/ModelSettings.tsx'
 
 export function Sources({ state }: { state: VaultState }) {
   const skills = useSkills()
@@ -39,6 +41,9 @@ export function Sources({ state }: { state: VaultState }) {
       <Section title="회사 평판과 정보" divided>
         <SkillGrid skills={companySkills} state={state} loading={skills === null} empty="아직 회사 소스 스킬이 없습니다." todo={todo} />
       </Section>
+      <Section title="AI 모델 직접 호출" divided>
+        <ModelSettings state={state} />
+      </Section>
       <HealApproval />
     </>
   )
@@ -61,7 +66,7 @@ function SearchOptions({ state }: { state: VaultState }) {
           {[10, 20, 30, 50].map((n) => <option key={n} value={n}>{n}건</option>)}
         </select>
       </label>
-      {cur?.defaultAgent !== 'codex' ? (
+      {cur?.defaultAgent === null || cur?.defaultAgent === 'claude-code' ? (
         <label className="app-searchopts__limit">
           <span>판단에 쓰는 모델</span>
           <select className="ui-select ui-select--sm" value={model} onChange={(e) => putModel(e.target.value as 'sonnet' | 'opus')}>

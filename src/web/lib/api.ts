@@ -54,6 +54,7 @@ export const api = {
   agents: (fresh = false) => call<AgentInfo[]>('GET', `/api/agents${fresh ? '?fresh=1' : ''}`),
   model: () => call<ModelInfo>('GET', '/api/model'),
   setModelKey: (provider: string, key: string | null) => call<{ ok: true; keySet: boolean }>('PUT', '/api/model/key', { provider, key }),
+  testModel: () => call<{ ok: boolean; ms: number; error?: string }>('POST', '/api/model/test', {}),
   measureCommute: (companyId: string) => call<{ started: boolean }>('POST', `/api/companies/${companyId}/commute`, {}),
   commuteMeasuring: () => call<string[]>('GET', '/api/commute/measuring'),
   startRun: (body: { agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
