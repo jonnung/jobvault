@@ -105,9 +105,6 @@ def _app_label(state: dict, app: dict) -> str:
     return company or title or (app.get("id") if isinstance(app.get("id"), str) else "")
 
 
-def _today(today: date | None) -> date:
-    return today if today is not None else date.today()
-
 
 # ---------------------------------------------------------------- 지문
 
@@ -256,7 +253,7 @@ def changes(prev_fp: dict, cur_fp: dict, state: dict) -> list[str]:
 
 def status_line(state: dict, today: date | None = None) -> str:
     """`[jobvault] 공고 64(새 5) · 지원 12(면접 2) · 실행 중 0 · 7일 안 마감 3`."""
-    today = _today(today)
+    today = today if today is not None else date.today()
     jobs = _jobs(state)
     apps = _applications(state)
     runs = _runs(state)

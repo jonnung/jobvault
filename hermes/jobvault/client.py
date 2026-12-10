@@ -65,6 +65,13 @@ def _error_body(raw: bytes) -> dict | str:
     return str(parsed)
 
 
+def _json(raw: bytes) -> Any:
+    parsed = _parse_body(raw)
+    if isinstance(parsed, str):
+        raise JobvaultError(200, parsed)
+    return parsed
+
+
 class JobvaultClient:
     def __init__(self, base_url: str | None = None, timeout: float = 10):
         url = base_url if base_url is not None else os.environ.get("JOBVAULT_URL", DEFAULT_BASE_URL)
@@ -122,24 +129,15 @@ class JobvaultClient:
 
     def get(self, path: str, params: dict | None = None, timeout: float | None = None) -> Any:
         raw, _ = self._open("GET", path, params=params, timeout=timeout)
-        parsed = _parse_body(raw)
-        if isinstance(parsed, str):
-            raise JobvaultError(200, parsed)
-        return parsed
+        return _json(raw)
 
     def post(self, path: str, body: Any = None, timeout: float | None = None) -> Any:
         raw, _ = self._open("POST", path, body=body, timeout=timeout, has_body=True)
-        parsed = _parse_body(raw)
-        if isinstance(parsed, str):
-            raise JobvaultError(200, parsed)
-        return parsed
+        return _json(raw)
 
     def patch(self, path: str, body: Any = None, timeout: float | None = None) -> Any:
         raw, _ = self._open("PATCH", path, body=body, timeout=timeout, has_body=True)
-        parsed = _parse_body(raw)
-        if isinstance(parsed, str):
-            raise JobvaultError(200, parsed)
-        return parsed
+        return _json(raw)
 
     def get_bytes(self, path: str, timeout: float | None = None) -> tuple[bytes, str]:
         """이미지 같은 이진 응답. (본문, content-type)을 돌려준다."""

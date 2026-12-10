@@ -27,7 +27,6 @@ RUN_TASKS = (
     "update-application",
     "prep-application",
 )
-AGENTS = ("claude-code", "codex")
 DUE_SOON_DAYS = 14
 
 
@@ -124,6 +123,11 @@ def _app_brief(state: dict, app: dict, *, with_resume: bool = False) -> dict:
     return brief
 
 
+def _score_key(job: dict) -> tuple[int, str]:
+    score = job_score(job)
+    return (-(score if score is not None else -1), str(job.get("id", "")))
+
+
 def _run_brief(run: dict) -> dict:
     steps = [s for s in _list(run.get("steps")) if isinstance(s, dict)]
     return {
@@ -159,7 +163,7 @@ def overview(state: dict, today: date | None = None, top: int = 10) -> dict:
         top = 10
 
     ranked = [j for j in jobs if job_score(j) is not None and j.get("triage") != "skipped"]
-    ranked.sort(key=lambda j: (-int(job_score(j) or 0), str(j.get("id", ""))))
+    ranked.sort(key=_score_key)
 
     due: list[dict] = []
     for job in jobs:
@@ -263,7 +267,7 @@ def _list_jobs(args: dict, client: JobvaultClient) -> dict:
 
         jobs = [j for j in jobs if matches(j)]
 
-    jobs.sort(key=lambda j: (-(job_score(j) if job_score(j) is not None else -1), str(j.get("id", ""))))
+    jobs.sort(key=_score_key)
     picked = jobs[:limit]
     return {
         "ok": True,
@@ -465,6 +469,8 @@ def _upsert_application(args: dict, client: JobvaultClient) -> dict:
 
     app_id = _text(args.get("id")).strip()
     if app_id:
+        if not patch:
+            return {"ok": False, "error": "바꿀 필드가 없습니다. id와 함께 stage·stageNote·appliedAt·next 등을 주세요"}
         client.patch(f"/api/applications/{urllib.parse.quote(app_id, safe='')}", patch)
         return {"ok": True, "application_id": app_id, "action": "updated", **patch}
 
@@ -495,9 +501,8 @@ def _start_run(args: dict, client: JobvaultClient) -> dict:
     task = _text(args.get("task")).strip()
     if task not in RUN_TASKS:
         raise ValueError(f"task는 {'/'.join(RUN_TASKS)} 중 하나여야 합니다")
-    agent = _text(args.get("agent")).strip() or "claude-code"
-    if agent not in AGENTS:
-        raise ValueError(f"agent는 {'/'.join(AGENTS)} 중 하나여야 합니다")
+    settings = _dict(_dict(_state(client).get("singles")).get("settings"))
+    agent = _text(settings.get("defaultAgent")).strip() or "claude-code"
 
     body: dict[str, Any] = {"task": task, "agent": agent}
     if task in ("find-jobs", "update-jobs"):
@@ -746,12 +751,6 @@ SCHEMAS: dict[str, dict] = {
                 "type": "string",
                 "enum": list(RUN_TASKS),
                 "description": "무엇을 할지",
-            },
-            "agent": {
-                "type": "string",
-                "enum": list(AGENTS),
-                "default": "claude-code",
-                "description": "일을 시킬 에이전트(기본 claude-code)",
             },
             "ids": {
                 "type": "array",

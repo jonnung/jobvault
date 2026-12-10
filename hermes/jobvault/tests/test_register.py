@@ -255,7 +255,7 @@ def test_watch_keeps_running_then_injects_when_done(plugin, ctx, fake):
     assert plugin._watch_load() == []  # 끝난 실행은 지운다
 
 
-@pytest.mark.parametrize("status,label", [("failed", "실패"), ("stopped", "멈춤"), ("check-failed", "검증 실패")])
+@pytest.mark.parametrize("status,label", [("failed", "실패"), ("stopped", "멈춤"), ("check-failed", "검사 실패")])
 def test_watch_reports_each_end_status(plugin, ctx, fake, status, label):
     _start_run(ctx, fake)
     plugin._stop_watchers()

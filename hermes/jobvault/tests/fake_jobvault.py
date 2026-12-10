@@ -505,7 +505,4 @@ class FakeJobvault:
             def do_PATCH(self):  # noqa: N802
                 self._handle("PATCH")
 
-            def do_DELETE(self):  # noqa: N802
-                self._handle("DELETE")
-
         return Handler

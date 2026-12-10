@@ -266,6 +266,13 @@ def test_upsert_application_needs_target(client: JobvaultClient, fake: FakeJobva
     assert fake.requests_to("POST", "/api/applications") == []
 
 
+def test_upsert_application_without_fields_does_not_patch(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_upsert_application"]({"id": "A-0001"}, client)
+
+    assert result["ok"] is False
+    assert fake.requests_to("PATCH", "/api/applications/A-0001") == []
+
+
 # ---------------------------------------------------------------- 실행
 
 
@@ -304,6 +311,22 @@ def test_start_run_rejects_unknown_task(client: JobvaultClient, fake: FakeJobvau
 
     assert result["ok"] is False
     assert fake.requests_to("POST", "/api/runs") == []
+
+
+def test_start_run_schema_leaves_agent_to_settings() -> None:
+    properties = tools.SCHEMAS["jobvault_start_run"]["parameters"]["properties"]
+
+    assert "agent" not in properties
+
+
+def test_start_run_uses_default_agent_from_settings(client: JobvaultClient, fake: FakeJobvault) -> None:
+    fake.state["singles"]["settings"] = {"defaultAgent": "codex"}
+
+    result = tools.HANDLERS["jobvault_start_run"]({"task": "research-company", "target": "datarize"}, client)
+
+    assert result["agent"] == "codex"
+    request = fake.requests_to("POST", "/api/runs")[0]
+    assert request["body"]["agent"] == "codex"
 
 
 def test_start_run_busy_is_reported() -> None:

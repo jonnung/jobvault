@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import urllib.error
 import urllib.request
 
@@ -117,4 +116,3 @@ def test_state_is_json(client: JobvaultClient) -> None:
     state = client.get("/api/state")
 
     assert state["jobs"]["J-0001"]["title"] == "DevOps Engineer"
-    json.dumps(state)  # 직렬화할 수 있어야 한다

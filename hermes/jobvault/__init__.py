@@ -39,14 +39,6 @@ _WATCH_FILE = "watch.json"
 _FILE_LOCK = threading.RLock()  # 같은 프로세스 안의 세션들이 지문·감시 파일을 동시에 고친다
 _PLUGIN: dict[str, Any] = {"ctx": None}  # register가 넣는 ctx(감시 스레드가 inject_message에 쓴다)
 
-_RUN_STATUS_LABEL = {
-    "done": "성공",
-    "failed": "실패",
-    "check-failed": "검증 실패",
-    "stopped": "멈춤",
-}
-
-
 # ---------------------------------------------------------------- 저장소(플러그인 데이터 폴더)
 
 
@@ -187,7 +179,7 @@ def _watch_add(run_id: str, task: str, kwargs: dict) -> None:
 
 
 def _summarize_run(run: dict) -> str:
-    status = _RUN_STATUS_LABEL.get(str(run.get("status")), str(run.get("status")))
+    status = digest.RUN_STATUS_LABEL.get(str(run.get("status")), str(run.get("status")))
     steps = [s for s in run.get("steps") or [] if isinstance(s, dict)]
     added = sum(int(s.get("added") or 0) for s in steps)
     updated = sum(int(s.get("updated") or 0) for s in steps)
