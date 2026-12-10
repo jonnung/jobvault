@@ -1,4 +1,4 @@
-// 화면의 버튼으로 에이전트를 실행한다. 지원: Claude Code, Codex CLI
+// 화면의 버튼으로 에이전트를 실행한다. 지원: Claude Code, Codex CLI, AI 모델 직접 호출
 // 에이전트는 저장소 폴더에서, 사람이 띄운 것과 같은 스킬과 jv 도구로 일한다. 결과는 data 폴더의 파일로 돌아온다.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
@@ -12,26 +12,24 @@ import { listSkills, type SkillInfo } from '../core/skills.ts'
 import { computeTodo } from '../core/todo.ts'
 import { notifyRunEnd } from './notifier.ts'
 import { skillScript, trustedSkill } from './healApproval.ts'
+import { resolveModelConfig, readModelSettings } from './model/config.ts'
+import { hasKey } from './model/keys.ts'
 
-export type AgentId = 'claude-code' | 'codex'
-// auth: subscription = 유료 구독 계정으로 로그인됨(이때만 쓴다), free-plan = 무료 계정, api-key = API 키로 로그인됨, logged-out = 로그인 안 됨
+export type AgentId = 'claude-code' | 'codex' | 'model'
+// 프로세스를 띄우는 하네스만 가르는 타입. 모델은 프로세스를 띄우지 않으므로 여기에 없다
+export type HarnessId = 'claude-code' | 'codex'
+// auth: subscription = 유료 구독 계정으로 로그인됨, free-plan = 무료 계정(Codex만), api-key = API 키로 로그인됨, logged-out = 로그인 안 됨
 export type AgentAuth = 'subscription' | 'free-plan' | 'api-key' | 'logged-out' | 'unknown'
 export type AgentInfo = { id: AgentId; label: string; installed: boolean; version: string | null; auth: AgentAuth; plan: string | null; ready: boolean; note: string }
 
-const AGENTS: { id: AgentId; label: string; bin: string }[] = [
+const AGENTS: { id: HarnessId; label: string; bin: string }[] = [
   { id: 'claude-code', label: 'Claude Code', bin: 'claude' },
   { id: 'codex', label: 'Codex CLI', bin: 'codex' },
 ]
 
-// 구독 로그인만 쓰도록, 실행할 때 API 키와 다른 공급자 설정을 환경에서 뺀다
-const KEY_ENV = [
-  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
-  'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL',
-]
-export function subscriptionEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...extra }
-  for (const k of KEY_ENV) delete env[k]
-  return env
+// 실행에 줄 환경. API 키 변수는 더 지우지 않는다(구독 전용 정책 폐기, docs/model-mode.md §1)
+export function agentEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  return { ...process.env, ...extra }
 }
 
 // 로그인 정보의 요금제 값. CLI가 예전 이름을 줄 수 있어서(Ultra인데 max) 화면에는 보이지 않고, Codex 무료 계정을 거르는 데만 쓴다
@@ -41,7 +39,7 @@ function planName(raw: string | null | undefined): string | null {
 }
 
 function claudeAuth(): { auth: AgentAuth; plan: string | null } {
-  const r = spawnSync('claude', ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 15_000, env: subscriptionEnv({}) })
+  const r = spawnSync('claude', ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 15_000, env: agentEnv({}) })
   try {
     const j = JSON.parse(r.stdout ?? '') as { loggedIn?: boolean; authMethod?: string; subscriptionType?: string | null }
     if (!j.loggedIn) return { auth: 'logged-out', plan: null }
@@ -53,7 +51,7 @@ function claudeAuth(): { auth: AgentAuth; plan: string | null } {
 }
 
 function codexAuth(): { auth: AgentAuth; plan: string | null } {
-  const r = spawnSync('codex', ['login', 'status'], { encoding: 'utf8', timeout: 15_000, env: subscriptionEnv({}) })
+  const r = spawnSync('codex', ['login', 'status'], { encoding: 'utf8', timeout: 15_000, env: agentEnv({}) })
   const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
   if (/chatgpt/i.test(out)) {
     const plan = codexPlan()
@@ -80,21 +78,26 @@ function codexPlan(): string | null {
   }
 }
 
-const INSTALL_CMD: Record<AgentId, string> = { 'claude-code': 'npm install -g @anthropic-ai/claude-code', codex: 'npm install -g @openai/codex' }
-const LOGIN_CMD: Record<AgentId, string> = { 'claude-code': 'claude 를 실행한 뒤 /login 에서 Claude 구독 계정', codex: 'codex login 으로 ChatGPT 계정' }
+const INSTALL_CMD: Record<HarnessId, string> = { 'claude-code': 'npm install -g @anthropic-ai/claude-code', codex: 'npm install -g @openai/codex' }
+const LOGIN_CMD: Record<HarnessId, string> = { 'claude-code': 'claude 를 실행한 뒤 /login 에서 Claude 구독 계정', codex: 'codex login 으로 ChatGPT 계정' }
 
-function noteFor(id: AgentId, installed: boolean, auth: AgentAuth): string {
+function noteFor(id: HarnessId, installed: boolean, auth: AgentAuth): string {
   if (!installed) return `이 컴퓨터에 없습니다. 터미널에서 ${INSTALL_CMD[id]} 로 설치하고, ${LOGIN_CMD[id]}으로 로그인해 주세요`
   if (auth === 'subscription') return '구독 계정으로 로그인돼 있습니다'
   if (auth === 'free-plan') return '무료 계정으로 로그인돼 있습니다. Codex는 ChatGPT 유료 요금제가 있어야 씁니다'
-  if (auth === 'api-key') return `API 키로 로그인돼 있습니다. jobvault는 구독 계정만 씁니다. 터미널에서 ${LOGIN_CMD[id]}으로 로그인해 주세요`
+  if (auth === 'api-key') return 'API 키로 로그인돼 있습니다'
   if (auth === 'logged-out') return `로그인돼 있지 않습니다. 터미널에서 ${LOGIN_CMD[id]}으로 로그인해 주세요`
   return '로그인 상태를 확인하지 못했습니다'
 }
 
 let cache: { at: number; list: AgentInfo[] } | null = null
 
-export function detectAgents(fresh = false): AgentInfo[] {
+// 키·설정 저장 뒤에는 캐시를 비운다(다음 작업에서 연결)
+export function invalidateAgents() {
+  cache = null
+}
+
+export function detectAgents(fresh = false, root: string): AgentInfo[] {
   if (!fresh && cache && Date.now() - cache.at < 60_000) return cache.list
   const list = AGENTS.map((a): AgentInfo => {
     const r = spawnSync(a.bin, ['--version'], { encoding: 'utf8', timeout: 10_000 })
@@ -102,10 +105,27 @@ export function detectAgents(fresh = false): AgentInfo[] {
     const installed = r.status === 0
     const version = installed ? (/\d+\.\d+\.\d+/.exec(out)?.[0] ?? out) : null
     const { auth, plan } = !installed ? { auth: 'logged-out' as const, plan: null } : a.id === 'claude-code' ? claudeAuth() : codexAuth()
-    return { id: a.id, label: a.label, installed, version, auth, plan, ready: installed && auth === 'subscription', note: noteFor(a.id, installed, auth) }
+    return { id: a.id, label: a.label, installed, version, auth, plan, ready: installed && (auth === 'subscription' || auth === 'api-key'), note: noteFor(a.id, installed, auth) }
   })
+  list.push(modelAgentInfo(root))
   cache = { at: Date.now(), list }
   return list
+}
+
+// 모델 직접 호출 항목(docs/model-mode.md §4). 프로세스를 띄우지 않는다. 호출 연결은 다음 작업에서 붙인다.
+// 시험에서는 detectAgents 대신 이것을 직접 부른다
+export function modelAgentInfo(root: string): AgentInfo {
+  const cfg = resolveModelConfig(readModelSettings(root))
+  if (!cfg) {
+    return { id: 'model', label: 'AI 모델 직접 호출', installed: false, version: null, auth: 'logged-out', plan: null, ready: false, note: '설정 › AI 모델에서 공급자와 모델을 정해 주세요' }
+  }
+  const has = hasKey(cfg.provider)
+  const ready = has || cfg.provider === 'openai-compatible'
+  return {
+    id: 'model', label: 'AI 모델 직접 호출', installed: true, version: cfg.model,
+    auth: has ? 'api-key' : 'logged-out', plan: cfg.provider, ready,
+    note: ready ? `${cfg.provider} · ${cfg.model}` : '키를 저장해 주세요',
+  }
 }
 
 // ego lite: 공고와 회사 조사, 출퇴근 재기에 꼭 필요하다(docs/ego-lite.md)
@@ -135,7 +155,7 @@ export function detectBrowser(fresh = false): BrowserInfo {
 // 에이전트 한 번으로 끝나는 일. 조사 두 가지(새 공고 찾기, 공고 업데이트)는 아래 startResearch 가 한다
 export const TASKS = ['research-company', 'import-resume', 'commute', 'update-application', 'prep-application'] as const
 export type Task = typeof TASKS[number]
-export const AGENT_IDS = ['claude-code', 'codex'] as const
+export const AGENT_IDS = ['claude-code', 'codex', 'model'] as const
 
 const TASK_TEXT: Record<Task, { skill: string; what: string }> = {
   'research-company': { skill: 'research-company', what: '관심 공고의 회사를 조사한다(평판, 성장성, 복지, 출퇴근)' },
@@ -231,6 +251,7 @@ function claudeModel(root: string): 'sonnet' | 'opus' {
 }
 
 export function commandFor(agent: AgentId, prompt: string, repoRoot: string, root: string, task: string): { bin: string; args: string[] } {
+  if (agent === 'model') throw new Error('모델 실행은 프로세스를 띄우지 않습니다')
   if (agent === 'claude-code') {
     const perm = claudePermissions(root, task)
     const outside = !root.startsWith(repoRoot + sep)
@@ -281,7 +302,7 @@ export function enabledSkills(root: string, repoRoot: string, kind: SkillInfo['k
 }
 
 export function startAgentRun(opts: { root: string; repoRoot: string; agent: AgentId; task: Task; skills?: string[]; target?: string | null; note?: string | null; skipLogin?: string[] }): { id: string } {
-  const agents = detectAgents()
+  const agents = detectAgents(false, opts.root)
   const info = agents.find((a) => a.id === opts.agent)
   if (!info?.installed) throw new RunError('agent-missing', `${info?.label ?? opts.agent}를 찾지 못했습니다. 설치한 뒤 다시 해 주세요.`)
   if (!info.ready) throw new RunError('agent-not-subscribed', `${info.label}: ${info.note}`)
@@ -308,7 +329,7 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
   log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${prompt}\n\n`)
   const child = spawn(cmd.bin, cmd.args, {
     cwd: opts.repoRoot,
-    env: subscriptionEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root }),
+    env: agentEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child.stdout?.pipe(log, { end: false })
@@ -544,7 +565,7 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
   if (!detectBrowser(true).installed) {
     throw new RunError('browser-missing', 'ego lite를 찾지 못했습니다. 조사에는 ego lite가 있어야 합니다. 설치 방법은 docs/ego-lite.md에 있습니다.')
   }
-  const info = detectAgents().find((a) => a.id === opts.agent)
+  const info = detectAgents(false, opts.root).find((a) => a.id === opts.agent)
   const agentReady = Boolean(info?.ready)
   if (opts.task === 'find-jobs' && !agentReady) throw new RunError('agent-not-ready', `${info?.label ?? opts.agent}: ${info?.note ?? '에이전트를 쓸 수 없습니다'}`)
   const skip = opts.skipLogin ?? []
@@ -561,7 +582,7 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
   const logPath = join(opts.root, 'runs', `${id}.log`)
   const log = createWriteStream(logPath, { flags: 'a' })
   const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text }) + '\n')
-  const env = subscriptionEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root })
+  const env = agentEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root })
 
   // 기계 단계: 진행 줄(표준 오류)을 실행 기록에 한 줄씩 남긴다
   const machine = (args: string[]) => new Promise<void>((resolve, reject) => {

@@ -293,7 +293,7 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
 
 export function mountRunApi(app: Hono, root: string, repoRoot: string) {
   // 아래 세 GET 은 프로세스를 띄우거나 data 전체를 읽는다. app.ts 가 x-jobvault 머리글을 요구한다
-  app.get('/api/agents', (c) => c.json(detectAgents(c.req.query('fresh') === '1')))
+  app.get('/api/agents', (c) => c.json(detectAgents(c.req.query('fresh') === '1', root)))
   // 조사 미리 보기: 기계 단계와 에이전트가 할 일의 양
   app.get('/api/todo', (c) => {
     const q = parsed(todoQuery, { task: c.req.query('task'), ids: c.req.query('ids') }, '조사 미리 보기')

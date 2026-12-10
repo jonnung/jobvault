@@ -45,7 +45,7 @@ export function startScheduler(root: string, repoRoot: string): () => void {
       const pre = decideScheduled({ ...base, agentReady: true })
       if (!pre.run) return
       const agent: AgentId = settings.defaultAgent ?? 'claude-code'
-      const info = detectAgents().find((a) => a.id === agent)
+      const info = detectAgents(false, root).find((a) => a.id === agent)
       if (!decideScheduled({ ...base, agentReady: Boolean(info?.ready) }).run) return
       try {
         startResearch({ root, repoRoot, agent, task: 'find-jobs' })

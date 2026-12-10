@@ -71,6 +71,7 @@ export function actorLabel(by: string | null): string {
   if (by === 'system') return 'jobvault가'
   if (by === 'agent:claude-code') return 'Claude Code가'
   if (by === 'agent:codex') return 'Codex가'
+  if (by === 'agent:model') return 'AI 모델이'
   return '에이전트가'
 }
 
