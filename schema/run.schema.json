@@ -36,7 +36,8 @@
       "enum": [
         "claude-code",
         "codex",
-        "other"
+        "other",
+        "model"
       ]
     },
     "task": {
