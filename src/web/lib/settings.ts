@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Body<Settings> = {
   claudeModel: 'sonnet',
   schedule: { enabled: false, time: '09:00' },
   notify: true,
+  model: null,
 }
 
 // 파일이 있으면 바꾼 칸만 보내고, 없으면 기본값에 바꾼 칸을 얹어 만든다

@@ -52,6 +52,8 @@ export const api = {
   skills: () => call<SkillInfo[]>('GET', '/api/skills'),
   browser: (fresh = false) => call<BrowserInfo>('GET', `/api/browser${fresh ? '?fresh=1' : ''}`),
   agents: (fresh = false) => call<AgentInfo[]>('GET', `/api/agents${fresh ? '?fresh=1' : ''}`),
+  model: () => call<ModelInfo>('GET', '/api/model'),
+  setModelKey: (provider: string, key: string | null) => call<{ ok: true; keySet: boolean }>('PUT', '/api/model/key', { provider, key }),
   measureCommute: (companyId: string) => call<{ started: boolean }>('POST', `/api/companies/${companyId}/commute`, {}),
   commuteMeasuring: () => call<string[]>('GET', '/api/commute/measuring'),
   startRun: (body: { agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
@@ -90,7 +92,12 @@ export type LogLine = { kind: 'say' | 'tool' | 'error' | 'done'; text: string; d
 
 export type BrowserInfo = { installed: boolean; version: string | null; path: string | null }
 
-export type AgentInfo = { id: 'claude-code' | 'codex'; label: string; installed: boolean; version: string | null; auth: 'subscription' | 'free-plan' | 'api-key' | 'logged-out' | 'unknown'; plan: string | null; ready: boolean; note: string }
+
+export type ModelInfo = { config: ModelConfigInfo | null; keySet: boolean; limiter: { limit: number; max: number; active: number; queued: number; inflightTokens: number } | null }
+
+export type ModelConfigInfo = { provider: 'openai-compatible' | 'anthropic' | 'openai'; baseUrl: string; model: string; maxConcurrent: number; maxInflightTokens: number; requestsPerMinute: number | null; timeoutMs: number }
+
+export type AgentInfo = { id: 'claude-code' | 'codex' | 'model'; label: string; installed: boolean; version: string | null; auth: 'subscription' | 'free-plan' | 'api-key' | 'logged-out' | 'unknown'; plan: string | null; ready: boolean; note: string }
 
 export type SkillInfo = {
   name: string

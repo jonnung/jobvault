@@ -14,8 +14,11 @@ import { parseCareerInput, checkCareerSite } from './careers.ts'
 import { computeTodo } from '../core/todo.ts'
 import { siteIcon } from './icons.ts'
 import { measureCommuteDetail, measuringCompanies } from './commute.ts'
-import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS } from './runner.ts'
+import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS, invalidateAgents } from './runner.ts'
 import { approveLocalSkill, revokeLocalSkill, localOverrides, trustedSkill, ApprovalMismatch } from './healApproval.ts'
+import { resolveModelConfig, readModelSettings } from './model/config.ts'
+import { hasKey, writeKey } from './model/keys.ts'
+import { limiterFor } from './model/limiter.ts'
 
 const BY = 'user'
 
@@ -79,6 +82,7 @@ const companyId = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, '회사 id 형식이 
 const loginCheckBody = z.strictObject({ kind: z.enum(['source', 'company']) })
 const loginOpenBody = z.strictObject({ skill: skillName })
 const agentId = z.enum(AGENT_IDS)
+const modelKeyBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), key: z.string().nullable() })
 const researchRun = z.object({
   agent: agentId,
   task: z.enum(['find-jobs', 'update-jobs']),
@@ -200,6 +204,8 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
     const name = singleName.safeParse(c.req.param('name'))
     if (!name.success) return c.json({ ok: false, message: '모르는 설정입니다' }, 404)
     ops.setSingle(root, name.data, await body(c, anyObject, name.data), BY)
+    // 설정의 model 이 바뀌면 에이전트 목록이 달라진다(캐시를 비운다)
+    if (name.data === 'settings') invalidateAgents()
     return c.json({ ok: true })
   })
   // 설정의 일부 칸만 바꾼다(준 칸만 덮고 나머지는 그대로)
@@ -207,6 +213,7 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
     const name = singleName.safeParse(c.req.param('name'))
     if (!name.success) return c.json({ ok: false, message: '모르는 설정입니다' }, 404)
     ops.patchSingle(root, name.data, await body(c, anyObject, name.data), BY)
+    if (name.data === 'settings') invalidateAgents()
     return c.json({ ok: true })
   })
 
@@ -301,6 +308,21 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
     return c.json(computeTodo(root, repoRoot, q.task, { ids: ids.length ? ids : null }))
   })
   app.get('/api/browser', (c) => c.json(detectBrowser(c.req.query('fresh') === '1')))
+
+  // ---------------------------------------------------------------- AI 모델 직접 호출(docs/model-mode.md §5)
+  // 키 값은 어떤 응답에도 넣지 않는다. 저장된 키 여부는 keySet 으로만 본다
+  app.get('/api/model', (c) => {
+    const cfg = resolveModelConfig(readModelSettings(root))
+    if (!cfg) return c.json({ config: null, keySet: false, limiter: null })
+    return c.json({ config: cfg, keySet: hasKey(cfg.provider), limiter: limiterFor(cfg).state })
+  })
+  app.put('/api/model/key', async (c) => {
+    const b = await body(c, modelKeyBody, '모델 키')
+    const key = b.key === null ? null : b.key.trim()
+    writeKey(b.provider, key === null || key === '' ? null : key)
+    invalidateAgents()
+    return c.json({ ok: true, keySet: hasKey(b.provider) })
+  })
 
   // 실행 기록을 사람이 읽을 줄로(화면이 진행 중에 몇 초마다 다시 읽는다)
   app.get('/api/runs/:id/log', (c) => {
