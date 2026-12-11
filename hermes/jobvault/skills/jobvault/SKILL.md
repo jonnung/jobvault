@@ -11,7 +11,9 @@ jobvault는 은우의 취업 준비 도구다. 공고 조사, 회사 조사, 지
 
 - 공고, 회사, 지원 기록의 **정본은 jobvault뿐**이다. 대화 기억이나 노트에 사본을 만들어 정본처럼 쓰지 않는다.
 - `data/` 폴더를 파일로 직접 읽거나 쓰지 않는다. 모든 읽기와 쓰기는 아래 도구로 한다.
-- 지원 기록(단계, 다음 일정, 메모)은 jobvault에만 쓴다. 볼트 `2026년_재취업/기회/`에는 회사별 맥락과 면접 준비 노트만 둔다. 지원 단계나 일정을 노트에 따로 적지 않는다.
+- 지원 기록(단계, 다음 일정, 메모, 지원 준비, 회고, 결과)은 jobvault에만 쓴다. 볼트 `2026년_재취업/기회/`에는 jobvault 칸에 맞지 않는 것만 둔다. 소개 경위, 미팅에서 오간 대화, 긴 면접 연습 기록이 그렇다. 지원 단계, 일정, 회고를 노트에 따로 적지 않는다.
+- 공고 없이 들어간 지원(지인 추천, 대표나 리크루터의 제안)도 jobvault에 지원 기록으로 넣는다. `jobvault_upsert_application`에 `jobId` 없이 `companyName`과 `title`을 준다. jobvault에 없는 회사면 `companyId`(영문 소문자·숫자·하이픈)를 함께 정해 준다.
+- 지원서는 은우가 직접 낸다. 나는 제출하지 않는다. 은우가 냈다고 말하면 그때 단계를 `applied`로, 지원일을 `appliedAt`으로 기록한다.
 - jobvault 서버가 꺼져 있으면 도구가 `ok: false`로 알려 준다. 은우에게 터미널에서 `jobvault`로 켜 달라고 말하고, 내용을 짐작해서 답하지 않는다.
 
 ## 도구
@@ -24,11 +26,13 @@ jobvault는 은우의 취업 준비 도구다. 공고 조사, 회사 조사, 지
 | `jobvault_get_company` | 회사 하나의 평판, 성장성, 출퇴근과 그 회사 공고를 볼 때 |
 | `jobvault_list_applications` | 지원 목록과 단계, 다음 일정을 볼 때 |
 | `jobvault_set_job_triage` | 공고를 관심(`interested`), 나중에(`later`), 건너뛰기(`skipped`), 새것(`new`)으로 바꿀 때 |
-| `jobvault_upsert_application` | 지원 기록을 만들거나 단계, 메모를 바꿀 때 |
+| `jobvault_upsert_application` | 지원 기록을 만들거나 단계, 메모, 다음 일정, 회고(`retro`), 결과(`result`)를 바꿀 때 |
 | `jobvault_start_run` | 조사를 시작할 때(`find-jobs`, `update-jobs`, `research-company` 등) |
 | `jobvault_run_status` | 실행 하나의 상태와 로그 끝을 볼 때 |
 
-쓰기 도구(`jobvault_set_job_triage`, `jobvault_upsert_application`, `jobvault_start_run`)는 **은우가 요청했거나 대화에서 합의한 경우에만** 쓴다. 내가 알아서 공고를 건너뛰거나 지원 단계를 올리지 않는다.
+쓰기 도구(`jobvault_set_job_triage`, `jobvault_upsert_application`, `jobvault_start_run`)는 **은우가 요청했거나 대화에서 합의한 경우에만** 쓴다. 내가 알아서 공고를 건너뛰거나 지원 단계를 올리지 않는다. 메일이나 알림에서 전형 소식을 읽었더라도 은우가 확인하기 전에는 단계를 바꾸지 않는다.
+
+지원 준비 메모(강조할 경험, 부족한 점, 면접에서 물을 것)는 `jobvault_start_run`(`prep-application`, `target`에 지원 id)으로 jobvault가 만든다. 회고는 은우와 대화로 정리한 뒤 `retro`로 쓴다.
 
 ## 턴마다 붙는 알림
 

@@ -314,6 +314,8 @@ export function mergeJobs(root: string, keepId: string, absorbId: string, by: st
 export const applicationInput = z.object({
   companyId: s.companyId,
   title: s.nonEmpty,
+  // 회사가 아직 없을 때(추천, 리크루터 제안처럼 공고 없이 들어간 지원) 이 이름으로 회사를 만든다. 기록에는 남기지 않는다
+  companyName: z.string().optional(),
 }).catchall(z.unknown())
 
 export type AddApplicationResult = { id: string; action: 'created' | 'existing' }
@@ -321,8 +323,14 @@ export type AddApplicationResult = { id: string; action: 'created' | 'existing' 
 // 같은 공고에 끝나지 않은(결과가 없는) 지원 기록이 이미 있으면 새로 만들지 않고 그 기록을 돌려준다.
 // 지원하기 버튼을 두 번 눌러도, 에이전트가 같은 공고로 다시 불러도 기록이 하나다
 export function addApplication(root: string, input: unknown, by: string): AddApplicationResult {
-  const head = validate(applicationInput, input, '지원 입력')
+  const { companyName, ...head } = validate(applicationInput, input, '지원 입력')
   const jobId = typeof head.jobId === 'string' ? head.jobId : null
+  if (!existsSync(abs(root, `companies/${head.companyId}.json`))) {
+    if (!companyName?.trim()) {
+      throw new ValidationError('지원 입력', [{ path: 'companyId', message: `회사 ${head.companyId}가 없습니다. companyName을 함께 주거나 jv company upsert로 먼저 만드세요` }])
+    }
+    upsertCompany(root, { id: head.companyId, name: companyName.trim() }, by)
+  }
   return withLock(root, () => {
     if (jobId !== null) {
       const open = loadApplications(root).find((a) => a.jobId === jobId && a.result === null && a.stage !== 'closed')

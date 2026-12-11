@@ -386,3 +386,47 @@ def test_write_4xx_returns_ok_false() -> None:
     assert result["ok"] is False
     assert result["status"] == 400
     assert "요청 값이 맞지 않습니다" in result["error"]
+
+
+def test_upsert_application_without_job_uses_existing_company_by_name(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_upsert_application"](
+        {"companyName": "액션파워", "title": "백엔드 엔지니어(추천)", "channel": "지인 추천"}, client
+    )
+
+    assert result["ok"] is True
+    request = fake.requests_to("POST", "/api/applications")[0]
+    assert request["body"] == {
+        "companyId": "actionpower",
+        "title": "백엔드 엔지니어(추천)",
+        "channel": "지인 추천",
+        "companyName": "액션파워",
+    }
+
+
+def test_upsert_application_without_job_asks_for_id_of_new_company(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_upsert_application"]({"companyName": "하늘웍스", "title": "백엔드 엔지니어"}, client)
+
+    assert result["ok"] is False
+    assert "companyId" in result["error"]
+    assert fake.requests_to("POST", "/api/applications") == []
+
+
+def test_upsert_application_without_job_creates_new_company(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_upsert_application"](
+        {"companyId": "haneul-works", "companyName": "하늘웍스", "title": "백엔드 엔지니어"}, client
+    )
+
+    assert result["ok"] is True
+    request = fake.requests_to("POST", "/api/applications")[0]
+    assert request["body"] == {"companyId": "haneul-works", "title": "백엔드 엔지니어", "companyName": "하늘웍스"}
+
+
+def test_upsert_application_patches_retro_and_result(client: JobvaultClient, fake: FakeJobvault) -> None:
+    retro = {"worked": ["스토리로 답함"], "improve": ["답이 길었다"], "lessons": ["숫자 먼저"]}
+    result_value = {"outcome": "rejected", "at": "2026-12-20", "stageReached": "interview", "reason": "", "offer": None}
+    tools.HANDLERS["jobvault_upsert_application"](
+        {"id": "A-0001", "stage": "closed", "retro": retro, "result": result_value}, client
+    )
+
+    request = fake.requests_to("PATCH", "/api/applications/A-0001")[0]
+    assert request["body"] == {"stage": "closed", "retro": retro, "result": result_value}
