@@ -1,6 +1,7 @@
 // AI 모델 직접 호출 설정(docs/model-mode.md §6): 공급자·주소·모델 이름과 동시 한도를 settings 에 저장한다.
+// 모델 이름은 공급자의 모델 목록에서 고르고(「모델 목록 불러오기」), 목록을 못 받으면 직접 쓴다.
 // API 키는 settings 가 아니라 키 파일에 따로 저장하고(API가 키 값을 다시 주지 않는다), 「저장」을 눌러야 설정이 저장된다.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type ModelInfo } from '../lib/api.ts'
 import { saveSettings } from '../lib/settings.ts'
 import { Badge } from './ui.tsx'
@@ -14,10 +15,11 @@ type Draft = {
   baseUrl: string
   model: string
   maxConcurrent: string
-  maxInflightTokens: string
 }
 
-const EMPTY: Draft = { provider: 'openai-compatible', baseUrl: '', model: '', maxConcurrent: '', maxInflightTokens: '' }
+type ModelListState = { state: 'idle' | 'loading' | 'ok' | 'error'; models: string[]; error: string }
+
+const EMPTY: Draft = { provider: 'openai-compatible', baseUrl: '', model: '', maxConcurrent: '' }
 
 export function ModelSettings({ state }: { state: VaultState }) {
   const [info, setInfo] = useState<ModelInfo | null>(null)
@@ -26,6 +28,7 @@ export function ModelSettings({ state }: { state: VaultState }) {
   const [keyInput, setKeyInput] = useState('')
   const [keyStatus, setKeyStatus] = useState<'idle' | 'saved'>('idle')
   const [test, setTest] = useState<{ state: 'idle' | 'testing' | 'ok' | 'error'; text: string }>({ state: 'idle', text: '' })
+  const [modelList, setModelList] = useState<ModelListState>({ state: 'idle', models: [], error: '' })
 
   const read = () => void api.model().then(setInfo).catch(() => setInfo(null))
   useEffect(() => { read() }, [])
@@ -38,20 +41,44 @@ export function ModelSettings({ state }: { state: VaultState }) {
       baseUrl: saved.baseUrl ?? '',
       model: saved.model,
       maxConcurrent: saved.maxConcurrent === null ? '' : String(saved.maxConcurrent),
-      maxInflightTokens: saved.maxInflightTokens === null ? '' : String(saved.maxInflightTokens),
     } : EMPTY)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedKey])
+  // 저장된 설정이 있으면 화면을 열 때 모델 목록을 한 번 자동으로 불러온다.
+  // 저장값이 실제로 바뀐 때만(내용 비교) — state 갱신마다 새 객체가 되어 키 저장이 다시 부르는 호출을 덮지 않게 한다
+  const autoLoaded = useRef<string | null>(null)
+  useEffect(() => {
+    if (saved === null || autoLoaded.current === savedKey) return
+    autoLoaded.current = savedKey
+    fetchModels(saved.provider, saved.baseUrl ?? '')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedKey])
 
   const num = (s: string) => { const n = Number(s); return s.trim() === '' || !Number.isInteger(n) || n <= 0 ? null : n }
   const dirty = saved === null
-    ? (draft.provider !== 'openai-compatible' || draft.baseUrl.trim() !== '' || draft.model.trim() !== '' || draft.maxConcurrent.trim() !== '' || draft.maxInflightTokens.trim() !== '')
+    ? (draft.provider !== 'openai-compatible' || draft.baseUrl.trim() !== '' || draft.model.trim() !== '' || draft.maxConcurrent.trim() !== '')
     : (draft.provider !== saved.provider || (saved.baseUrl ?? '') !== draft.baseUrl.trim() || draft.model !== saved.model
-      || num(draft.maxConcurrent) !== saved.maxConcurrent || num(draft.maxInflightTokens) !== saved.maxInflightTokens)
+      || num(draft.maxConcurrent) !== saved.maxConcurrent)
   const missing = draft.model.trim() === '' || (draft.provider === 'openai-compatible' && draft.baseUrl.trim() === '')
   const canSave = !missing && dirty
 
   const put = (next: Partial<Draft>) => setDraft((d) => ({ ...d, ...next }))
+
+  // 모델 목록 받기. 공급자나 서버 주소를 바꾸면 불러온 목록을 비운다(다시 단추로 불러온다)
+  const fetchModels = (provider: Provider, baseUrl: string) => {
+    setModelList({ state: 'loading', models: [], error: '' })
+    void api.listModels(provider, baseUrl.trim() === '' ? null : baseUrl.trim()).then((r) => {
+      if (r.models.length === 0) {
+        setModelList({ state: 'error', models: [], error: '공급자가 알려 준 모델이 없습니다' })
+      } else {
+        setModelList({ state: 'ok', models: r.models, error: '' })
+      }
+    }).catch((e) => {
+      setModelList({ state: 'error', models: [], error: e instanceof Error ? e.message : String(e) })
+    })
+  }
+  const changeProvider = (provider: Provider) => { setModelList({ state: 'idle', models: [], error: '' }); put({ provider }) }
+  const changeBaseUrl = (baseUrl: string) => { setModelList({ state: 'idle', models: [], error: '' }); put({ baseUrl }) }
   const saveAll = () => void save.run(async () => {
     await saveSettings(state.singles.settings, {
       model: {
@@ -59,7 +86,7 @@ export function ModelSettings({ state }: { state: VaultState }) {
         baseUrl: draft.provider === 'openai-compatible' ? draft.baseUrl.trim() : null,
         model: draft.model.trim(),
         maxConcurrent: num(draft.maxConcurrent),
-        maxInflightTokens: num(draft.maxInflightTokens),
+        maxInflightTokens: saved?.maxInflightTokens ?? null,
         requestsPerMinute: saved?.requestsPerMinute ?? null,
         timeoutSec: saved?.timeoutSec ?? null,
       },
@@ -76,6 +103,8 @@ export function ModelSettings({ state }: { state: VaultState }) {
     setKeyInput('')
     setKeyStatus('saved')
     read()
+    // 키를 저장했으니 모델 목록을 한 번 자동으로 다시 불러온다
+    fetchModels(draft.provider, draft.baseUrl)
   }, '키를 저장했습니다')
   const clearKey = () => void save.run(async () => {
     await api.setModelKey(draft.provider, null)
@@ -97,17 +126,48 @@ export function ModelSettings({ state }: { state: VaultState }) {
     <div className="app-model">
       <Segmented label="공급자" value={draft.provider} size="sm"
         options={[['openai-compatible', '로컬·호환 서버'], ['anthropic', 'Anthropic'], ['openai', 'OpenAI']]}
-        onChange={(provider) => put({ provider })} />
+        onChange={changeProvider} />
       <div className="app-model__grid">
         {draft.provider === 'openai-compatible' ? (
-          <TextInput label="서버 주소" value={draft.baseUrl} onChange={(baseUrl) => put({ baseUrl })} placeholder="http://localhost:8080/v1" />
+          <TextInput label="서버 주소" value={draft.baseUrl} onChange={changeBaseUrl} placeholder="http://localhost:8080/v1" />
         ) : null}
-        <TextInput label="모델 이름" value={draft.model} onChange={(model) => put({ model })}
-          help={draft.provider === 'anthropic' ? '공급자의 모델 id 그대로' : undefined} />
+        {modelList.state === 'ok' ? (
+          <Field label="모델 이름">
+            {(id) => {
+              const known = modelList.models.includes(draft.model)
+              const options: [string, string][] = []
+              if (draft.model.trim() === '') options.push(['', '모델을 고르세요'])
+              else if (!known) options.push([draft.model, `${draft.model} (목록에 없음)`])
+              options.push(...modelList.models.map((m) => [m, m] as [string, string]))
+              return (
+                <div className="app-toolbar">
+                  <div className="ui-select-wrap" style={{ flex: 1, minWidth: 0 }}>
+                    <select className="ui-select" id={id} value={draft.model} onChange={(e) => put({ model: e.target.value })}>
+                      {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  </div>
+                  <button type="button" className="ui-btn" disabled={modelList.state === 'loading'} onClick={() => fetchModels(draft.provider, draft.baseUrl)}>
+                    {modelList.state === 'loading' ? '불러오는 중' : '모델 목록 다시 불러오기'}
+                  </button>
+                </div>
+              )
+            }}
+          </Field>
+        ) : (
+          <Field label="모델 이름" help={draft.provider === 'anthropic' ? '공급자의 모델 id 그대로' : undefined}>
+            {(id, d) => (
+              <div className="app-toolbar">
+                <input className="ui-input" id={id} type="text" value={draft.model} aria-describedby={d} style={{ flex: 1, minWidth: 0 }} onChange={(e) => put({ model: e.target.value })} />
+                <button type="button" className="ui-btn" disabled={modelList.state === 'loading'} onClick={() => fetchModels(draft.provider, draft.baseUrl)}>
+                  {modelList.state === 'loading' ? '불러오는 중' : '모델 목록 불러오기'}
+                </button>
+              </div>
+            )}
+          </Field>
+        )}
+        {modelList.state === 'error' ? <div className="ui-field__help" role="alert" style={{ color: 'var(--danger-text)' }}>목록을 불러오지 못했습니다: {modelList.error}</div> : null}
         <NumberInput label="동시 요청 수" value={num(draft.maxConcurrent)} onChange={(v) => put({ maxConcurrent: v === null ? '' : String(v) })}
           help="비우면 공급자 기본(로컬 2, API 4)" />
-        <NumberInput label="진행 중 토큰 합" value={num(draft.maxInflightTokens)} onChange={(v) => put({ maxInflightTokens: v === null ? '' : String(v) })}
-          help="비우면 공급자 기본(로컬 48000, API 400000)" unit="토큰" />
       </div>
       <div className="app-toolbar">
         <button type="button" className="ui-btn ui-btn--primary" disabled={!canSave} onClick={saveAll}>저장</button>

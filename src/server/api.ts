@@ -16,8 +16,9 @@ import { siteIcon } from './icons.ts'
 import { measureCommuteDetail, measuringCompanies } from './commute.ts'
 import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS, invalidateAgents } from './runner.ts'
 import { approveLocalSkill, revokeLocalSkill, localOverrides, trustedSkill, ApprovalMismatch } from './healApproval.ts'
-import { resolveModelConfig, readModelSettings } from './model/config.ts'
+import { resolveModelConfig, readModelSettings, DEFAULTS } from './model/config.ts'
 import { readKey, hasKey, writeKey } from './model/keys.ts'
+import { listModels } from './model/models.ts'
 import { limiterFor } from './model/limiter.ts'
 import { ModelError } from './model/client.ts'
 import { openModel } from './model/factory.ts'
@@ -85,6 +86,7 @@ const loginCheckBody = z.strictObject({ kind: z.enum(['source', 'company']) })
 const loginOpenBody = z.strictObject({ skill: skillName })
 const agentId = z.enum(AGENT_IDS)
 const modelKeyBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), key: z.string().nullable() })
+const modelModelsBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), baseUrl: z.string().nullable() })
 const researchRun = z.object({
   agent: agentId,
   task: z.enum(['find-jobs', 'update-jobs']),
@@ -324,6 +326,26 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
     writeKey(b.provider, key === null || key === '' ? null : key)
     invalidateAgents()
     return c.json({ ok: true, keySet: hasKey(b.provider) })
+  })
+
+  // 모델 목록 받기: 공급자에게 물어 볼 수 있는 모델 id 들. 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 거절한다.
+  // 오류 글에 키 값이 섞일 수 있으니 응답에서 '*' 로 가린다(키 값은 어떤 응답에도 넣지 않는다).
+  app.post('/api/model/models', async (c) => {
+    const b = await body(c, modelModelsBody, '모델 목록')
+    const baseUrl = b.provider === 'openai-compatible' ? (b.baseUrl ?? '').trim() : DEFAULTS[b.provider].baseUrl
+    if (baseUrl === null || baseUrl === '') return c.json({ ok: false, error: '서버 주소를 넣어 주세요' }, 400)
+    const key = readKey(b.provider)
+    if ((b.provider === 'anthropic' || b.provider === 'openai') && key === null) {
+      return c.json({ ok: false, error: '키를 먼저 저장해 주세요' }, 400)
+    }
+    try {
+      const models = await listModels(b.provider, baseUrl, key)
+      return c.json({ ok: true, models })
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e)
+      const error = key !== null ? text.split(key).join('***') : text
+      return c.json({ ok: false, error })
+    }
   })
 
   // 연결 시험(§5): 작은 callJson 한 번을 실제로 보내고 { ok, ms, error? } 로 돌려준다. 실행 기록을 만들지 않는다.

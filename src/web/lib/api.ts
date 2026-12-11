@@ -9,6 +9,8 @@ export class ApiError extends Error {
   }
 }
 
+type ApiBody = { ok?: boolean; message?: string; error?: string; issues?: { path: string; message: string }[] }
+
 // 모든 요청에 x-jobvault 머리글을 붙인다. 부수 효과가 있는 GET(에이전트, 브라우저 확인, 조사 미리 보기, 고친 판 목록)은 서버가 이 머리글을 요구한다
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData
@@ -17,8 +19,8 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
     headers: { 'x-jobvault': '1', ...(isForm || body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
   })
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; issues?: { path: string; message: string }[] }
-  if (!res.ok || data.ok === false) throw new ApiError(data.message ?? `${method === 'GET' ? '읽지' : '저장하지'} 못했습니다(${res.status})`, data.issues ?? [], res.status)
+  const data = (await res.json().catch(() => ({}))) as ApiBody
+  if (!res.ok || data.ok === false) throw new ApiError(data.error ?? data.message ?? `${method === 'GET' ? '읽지' : '저장하지'} 못했습니다(${res.status})`, data.issues ?? [], res.status)
   return data as T
 }
 
@@ -55,6 +57,7 @@ export const api = {
   model: () => call<ModelInfo>('GET', '/api/model'),
   setModelKey: (provider: string, key: string | null) => call<{ ok: true; keySet: boolean }>('PUT', '/api/model/key', { provider, key }),
   testModel: () => call<{ ok: boolean; ms: number; error?: string }>('POST', '/api/model/test', {}),
+  listModels: (provider: string, baseUrl: string | null) => call<{ ok: true; models: string[] }>('POST', '/api/model/models', { provider, baseUrl }),
   measureCommute: (companyId: string) => call<{ started: boolean }>('POST', `/api/companies/${companyId}/commute`, {}),
   commuteMeasuring: () => call<string[]>('GET', '/api/commute/measuring'),
   startRun: (body: { agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),

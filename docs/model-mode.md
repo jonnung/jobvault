@@ -280,16 +280,17 @@ export async function runSingleTask(ctx: StageCtx, task: 'research-company' | 'i
 | GET | `/api/model` | `{ config: ModelConfig \| null, keySet: boolean, limiter: state \| null }`. 키 값은 돌려주지 않는다 |
 | PUT | `/api/model/key` | 본문 `{ provider, key: string \| null }`. `writeKey`. 응답 `{ ok: true, keySet }` |
 | POST | `/api/model/test` | 작은 `callJson`(`{ ok: boolean }` 스키마)을 보내 `{ ok, ms, error? }`. 실행 기록을 만들지 않는다 |
+| POST | `/api/model/models` | 본문 `{ provider, baseUrl: string \| null }`. 공급자의 모델 목록을 받는다(openai 호환·OpenAI 는 `GET {baseUrl}/models`, Anthropic 은 `models.list()`). 성공 `{ ok: true, models }`, 실패 `{ ok: false, error }`(키 값은 `***` 로 가림). 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 400 |
 
 설정 저장은 지금처럼 settings 저장 경로가 `model` 필드를 함께 받는다.
 
 ## 6. 화면 (`src/web`)
 
-- `lib/api.ts`: `AgentInfo.id` 에 `'model'`, 위 API 세 개.
+- `lib/api.ts`: `AgentInfo.id` 에 `'model'`, 위 API 네 개.
 - `components/Run.tsx`: 실행 창의 에이전트 고르기에 모델 항목을 보인다. 준비 안 됨이면 note와 설정으로 가는 링크를 보인다.
 - `pages/Sources.tsx`(조사 설정)에 「AI 모델 직접 호출」 구역을 둔다.
-  - 공급자 고르기, 주소(openai-compatible만 필수), 모델 이름, 키 입력(비밀번호 칸, 저장만 하고 다시 보이지 않음, 「저장됨」 표시)
-  - 동시 요청 수, 진행 중 토큰 합, 연결 시험 단추
+  - 공급자 고르기, 주소(openai-compatible만 필수), 모델 고르기(「모델 목록 불러오기」 단추. 목록을 받으면 Select, 목록에 없는 지금 값은 「(목록에 없음)」으로 남는다. 목록을 못 받으면 TextInput 과 실패 글), 키 입력(비밀번호 칸, 저장만 하고 다시 보이지 않음, 「저장됨」 표시)
+  - 동시 요청 수, 연결 시험 단추. 「진행 중 토큰 합」은 화면에서 뺐다(서버는 공급자 기본값을 쓴다. 규격의 `maxInflightTokens` 칸은 그대로 둔다)
   - Claude 모델 고르기는 기본 에이전트가 `claude-code` 일 때만 보인다.
 - `pages/Onboarding.tsx`: 에이전트 고르기에 모델 항목.
 - `lib/labels.ts`: `agent:model` → 「AI 모델이」.

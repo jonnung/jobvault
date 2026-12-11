@@ -165,3 +165,47 @@ describe('POST /api/model/test', () => {
     expect(text).not.toContain(fakeKey)
   }, 30_000)
 })
+
+describe('POST /api/model/models', () => {
+  it('openai-compatible 에 baseUrl 이 없으면 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: fromScreen, body: JSON.stringify({ provider: 'openai-compatible', baseUrl: null }) })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ ok: false, error: '서버 주소를 넣어 주세요' })
+  })
+
+  it('openai-compatible 의 baseUrl 이 빈칸이면 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: fromScreen, body: JSON.stringify({ provider: 'openai-compatible', baseUrl: '   ' }) })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ ok: false, error: '서버 주소를 넣어 주세요' })
+  })
+
+  it('anthropic 인데 키가 없으면 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: fromScreen, body: JSON.stringify({ provider: 'anthropic', baseUrl: null }) })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ ok: false, error: '키를 먼저 저장해 주세요' })
+  })
+
+  it('openai 인데 키가 없으면 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: fromScreen, body: JSON.stringify({ provider: 'openai', baseUrl: null }) })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ ok: false, error: '키를 먼저 저장해 주세요' })
+  })
+
+  it('x-jobvault 머리글 없는 POST 은 403', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: local, body: JSON.stringify({ provider: 'anthropic', baseUrl: null }) })
+    expect(res.status).toBe(403)
+  })
+
+  it('모르는 provider 는 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/model/models', { method: 'POST', headers: fromScreen, body: JSON.stringify({ provider: 'gemini', baseUrl: null }) })
+    expect(res.status).toBe(400)
+    const j = (await res.json()) as { ok: boolean }
+    expect(j.ok).toBe(false)
+  })
+})

@@ -18,7 +18,7 @@ export type ModelConfig = {
 }
 
 // 공급자별 기본(§3.1 표). baseUrl 기본이 없는 openai-compatible 는 설정에 주소가 있어야 한다
-const DEFAULTS: Record<Provider, { baseUrl: string | null; maxConcurrent: number; maxInflightTokens: number }> = {
+export const DEFAULTS: Record<Provider, { baseUrl: string | null; maxConcurrent: number; maxInflightTokens: number }> = {
   'openai-compatible': { baseUrl: null, maxConcurrent: 2, maxInflightTokens: 48000 },
   openai: { baseUrl: 'https://api.openai.com/v1', maxConcurrent: 4, maxInflightTokens: 400000 },
   anthropic: { baseUrl: 'https://api.anthropic.com', maxConcurrent: 4, maxInflightTokens: 400000 },
