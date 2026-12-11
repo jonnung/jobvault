@@ -225,6 +225,12 @@ data/
 - 스킬: `.agents/skills/`. 새 조사 스킬 쓰는 법은 [docs/writing-skills.md](docs/writing-skills.md).
 - 검사: `pnpm test`, `pnpm typecheck`, `pnpm check`.
 
+## Hermes 연동
+
+Hermes 에이전트와 Desktop 앱에서 jobvault를 쓰는 플러그인이 `hermes/jobvault/`에 있습니다. 켜 둔 jobvault 서버에 붙어 공고·지원 조회와 기록, 조사 실행 시작과 끝 알림, Desktop의 오늘·공고·지원 화면을 더합니다.
+
+설치와 켜는 법, 개발 방법, 알려진 제약은 [hermes/README.md](hermes/README.md), 설계는 [hermes/DESIGN.md](hermes/DESIGN.md)에 있습니다.
+
 ## 기여
 
 PR을 받습니다. 특히 사이트 화면이 바뀌어 깨진 조사 스크립트를 고친 것이 반갑습니다.
