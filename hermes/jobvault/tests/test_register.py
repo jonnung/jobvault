@@ -39,7 +39,8 @@ class FakeCtx:
         self.hooks: dict[str, list] = {}
         self.skills: dict[str, Path] = {}
         self.injected: list[tuple[str, str | None]] = []
-        self.accept_injection = accept_injection
+        self.origins: list[dict | None] = []
+        self.accept_injection = accept_injection  # bool, 또는 (session_key, origin) -> bool
 
     def register_tool(self, name, toolset, schema, handler, **kwargs):
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler, **kwargs}
@@ -52,6 +53,9 @@ class FakeCtx:
 
     def inject_message(self, content, role="user", *, session_key=None, origin=None):
         self.injected.append((content, session_key))
+        self.origins.append(origin)
+        if callable(self.accept_injection):
+            return self.accept_injection(session_key, origin)
         return self.accept_injection
 
 
@@ -63,6 +67,8 @@ def plugin(fake, monkeypatch, tmp_path):
     module = _load_real_package()
     monkeypatch.setattr(module, "_data_dir", lambda: tmp_path)
     monkeypatch.setattr(module, "_session_key", lambda: "agent:chase:desktop:ses_test")
+    monkeypatch.setattr(module, "AUTOSTART_WATCHER", False)  # 스레드는 필요한 시험에서만 직접 띄운다
+    monkeypatch.setattr(module, "_hermes_home", lambda: tmp_path)
     yield module
     module._stop_watchers()
 
@@ -239,118 +245,433 @@ def test_hook_uses_one_second_timeout(plugin, ctx, monkeypatch):
     assert seen["timeout"] == 1.0
 
 
-# ---------------------------------------------------------------- 실행 감시
 
+
+# ---------------------------------------------------------------- 실행 감시(상시)
+
+import logging  # noqa: E402
+import types  # noqa: E402
+from datetime import datetime, timedelta  # noqa: E402
 
 RUN_ID = "RUN-20261210-090001"  # 가짜 서버의 POST /api/runs가 돌려주는 id
+WEB_RUN = "RUN-20261211-120000"  # 웹 버튼·서버 예약기가 시작한 실행(체이스 도구를 거치지 않음)
+HOME_CHAT, USER = "1100000000000000001", "2200000000000000002"
+
+
+def _iso(offset_seconds: float = 0) -> str:
+    return (datetime.now().astimezone() + timedelta(seconds=offset_seconds)).isoformat(timespec="seconds")
+
+
+@pytest.fixture
+def chat(plugin, monkeypatch):
+    """체이스 프로필의 .env와 config.yaml. 플러그인은 프로필 홈 기준으로 읽으므로 시험은 그 두 함수를 바꿔 끼운다."""
+    seen: list = []
+    box = types.SimpleNamespace(
+        env={"DISCORD_HOME_CHANNEL": HOME_CHAT, "DISCORD_ALLOWED_USERS": USER}, cfg={}, homes=seen
+    )
+    monkeypatch.setattr(plugin, "_profile_env", lambda home: (seen.append(home), dict(box.env))[1])
+    monkeypatch.setattr(plugin, "_load_config", lambda home: (seen.append(home), box.cfg)[1])
+    return box
+
+
+def _put_run(fake, run_id, status="running", **overrides):
+    base = fake.state["runs"]["RUN-20261210-100000"]
+    fake.state["runs"][run_id] = {**base, "id": run_id, "task": "find-jobs", "status": status, "startedAt": _iso(-60), **overrides}
 
 
 def _start_run(ctx, fake, **kwargs):
-    fake.state["runs"][RUN_ID] = dict(fake.state["runs"]["RUN-20261210-100000"], id=RUN_ID, task="find-jobs", status="running")
+    _put_run(fake, RUN_ID)
     out = json.loads(ctx.tools["jobvault_start_run"]["handler"]({"task": "find-jobs"}, session_id="ses_test", **kwargs))
     assert out["ok"] is True and out["run_id"] == RUN_ID
     return out
+
+
+def _seed(plugin, fake):
+    """처음 훑기. 이미 있는 실행은 알리지 않고 기억만 한다."""
+    for run in fake.state["runs"].values():
+        if run["status"] == "running":
+            run["status"] = "done"  # 시험 시나리오를 깨끗하게: 가짜 서버의 진행 중 실행은 끝난 것으로
+    plugin._watch_poll_once()
+
+
+def _finish(fake, run_id, status="done", **overrides):
+    fake.state["runs"][run_id].update(status=status, finishedAt=_iso(), **overrides)
 
 
 def test_start_run_records_run_and_session_key(plugin, ctx, fake):
     _start_run(ctx, fake)
     entries = plugin._watch_load()
     assert [(e["run_id"], e["task"], e["session_key"]) for e in entries] == [(RUN_ID, "find-jobs", "agent:chase:desktop:ses_test")]
-    plugin._stop_watchers()
 
 
-def test_watch_keeps_running_then_injects_when_done(plugin, ctx, fake):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()  # 스레드 말고 _watch_poll_once를 직접 부른다
+def test_start_run_falls_back_to_ses_session_id(plugin, ctx, fake, monkeypatch):
+    monkeypatch.setattr(plugin, "_session_key", lambda: "")
+    _put_run(fake, RUN_ID)
+    ctx.tools["jobvault_start_run"]["handler"]({"task": "find-jobs"}, session_id="ses_abc")
+    assert plugin._watch_load()[0]["session_key"] == "ses_abc"
 
+
+def test_start_run_without_session_key_keeps_empty_key_and_logs(plugin, ctx, fake, monkeypatch, caplog):
+    monkeypatch.setattr(plugin, "_session_key", lambda: "")
+    _put_run(fake, RUN_ID)
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        ctx.tools["jobvault_start_run"]["handler"]({"task": "find-jobs"}, session_id="local-0123456789abcdef")
+    assert plugin._watch_load()[0]["session_key"] == ""
+    assert any("local-0123" in r.getMessage() for r in caplog.records)
+
+
+def test_first_poll_only_seeds_and_never_notifies(plugin, ctx, fake, chat):
+    # 가짜 서버에는 끝난 실행 3개와 진행 중 1개가 있다
+    assert plugin._watch_poll_once() == 1
+    assert ctx.injected == []
+    saved = json.loads((plugin._data_dir() / "run-notify.json").read_text(encoding="utf-8"))
+    assert saved["seeded"] is True and set(saved["running"]) == {"RUN-20261210-100000"}
+    assert set(saved["notified"]) == {"RUN-20261210-090000", "RUN-20261209-180000"} | (
+        set(fake.state["runs"]) - {"RUN-20261210-090000", "RUN-20261209-180000", "RUN-20261210-100000"}
+    )
     assert plugin._watch_poll_once() == 1
     assert ctx.injected == []
 
-    fake.state["runs"][RUN_ID].update(
-        status="done",
-        steps=[{"phase": "collect", "skill": "source-wanted", "status": "done", "added": 7, "updated": 2, "note": ""}],
-    )
+
+def test_any_run_ending_notifies_the_home_channel(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)  # 웹 버튼이 시작: 체이스 도구를 거치지 않았다
+    assert plugin._watch_poll_once() == 1
+    assert ctx.injected == []
+
+    _finish(fake, WEB_RUN, steps=[{"phase": "collect", "skill": "source-wanted", "status": "done", "added": 7, "updated": 2, "note": ""}])
     assert plugin._watch_poll_once() == 0
     [(message, key)] = ctx.injected
-    assert key == "agent:chase:desktop:ses_test"
+    assert key is None
     assert message.startswith("[jobvault] 실행 find-jobs 끝남: 성공, 추가 7, 갱신 2")
-    assert "jobvault_overview" in message
-    assert plugin._watch_load() == []  # 끝난 실행은 지운다
+    assert "jobvault_overview" in message and "시작" not in message  # 누가 시작했는지는 모르니 쓰지 않는다
+    assert ctx.origins == [{"platform": "discord", "chat_id": HOME_CHAT, "user_id": USER, "chat_type": "group"}]
 
 
-@pytest.mark.parametrize("status,label", [("failed", "실패"), ("stopped", "멈춤"), ("check-failed", "검사 실패")])
-def test_watch_reports_each_end_status(plugin, ctx, fake, status, label):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    fake.state["runs"][RUN_ID]["status"] = status
+@pytest.mark.parametrize("status,label", [("failed", "실패"), ("check-failed", "검사 실패")])
+def test_each_end_status_is_reported(plugin, ctx, fake, chat, status, label):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN, status)
     plugin._watch_poll_once()
     assert label in ctx.injected[0][0]
 
 
-def test_watch_without_session_key_skips_injection(plugin, ctx, fake, monkeypatch):
-    monkeypatch.setattr(plugin, "_session_key", lambda: "")
-    fake.state["runs"][RUN_ID] = dict(fake.state["runs"]["RUN-20261210-100000"], id=RUN_ID, status="running")
-    ctx.tools["jobvault_start_run"]["handler"]({"task": "find-jobs"}, session_id="not-a-ses-id")
-    plugin._stop_watchers()
-    assert plugin._watch_load()[0]["session_key"] == ""
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    assert plugin._watch_poll_once() == 0
-    assert ctx.injected == []  # 알림은 다음 턴 훅에 맡긴다
+def test_stopped_run_is_not_reported_like_the_desktop_notifier(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN, "stopped")
+    plugin._watch_poll_once()
+    assert ctx.injected == []
+    _finish(fake, WEB_RUN, "failed")  # 알린 것으로 기억하지 않아도 같은 id가 다시 알림이 되면 안 된다는 뜻이 아니다
+    plugin._watch_poll_once()
+    assert ctx.injected == []  # stopped도 처리됨으로 기억한다
 
 
-def test_watch_falls_back_to_ses_session_id(plugin, ctx, fake, monkeypatch):
-    monkeypatch.setattr(plugin, "_session_key", lambda: "")
-    fake.state["runs"][RUN_ID] = dict(fake.state["runs"]["RUN-20261210-100000"], id=RUN_ID, status="running")
-    ctx.tools["jobvault_start_run"]["handler"]({"task": "find-jobs"}, session_id="ses_abc")
-    plugin._stop_watchers()
-    assert plugin._watch_load()[0]["session_key"] == "ses_abc"
+def test_same_run_is_not_reported_twice_even_after_restart(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    plugin._watch_poll_once()
+    assert len(ctx.injected) == 1
+
+    fresh = FakeCtx()
+    plugin.register(fresh)  # 게이트웨이 재시작: 기억은 파일에서 돌아온다
+    plugin._watch_poll_once()
+    assert fresh.injected == []
 
 
-def test_watch_survives_refused_injection(plugin, fake):
+def test_run_that_ended_while_gateway_was_down_is_reported_once_if_recent(plugin, ctx, fake, chat):
+    _seed(plugin, fake)  # 게이트웨이가 한 번 떠 있었다
+    _put_run(fake, WEB_RUN, "done", startedAt=_iso(-3600))  # 꺼진 사이 시작하고 끝났다
+    _put_run(fake, "RUN-20261201-000000", "done", startedAt=_iso(-3 * 86400))  # 사흘 전: 알리기엔 늦다
+    _put_run(fake, "RUN-20261211-120001", "failed", startedAt=_iso(-1800))
+    plugin._watch_poll_once()
+    assert sorted(m[0].split("끝남: ")[1].split(".")[0] for m in ctx.injected) == ["성공", "실패"]
+    plugin._watch_poll_once()
+    assert len(ctx.injected) == 2
+
+
+def test_run_seen_running_is_reported_even_if_older_than_a_day(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN, startedAt=_iso(-2 * 86400))
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    assert len(ctx.injected) == 1
+
+
+def test_server_down_changes_nothing(plugin, ctx, fake, chat, dead_url, monkeypatch):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    before = (plugin._data_dir() / "run-notify.json").read_text(encoding="utf-8")
+    monkeypatch.setenv("JOBVAULT_URL", dead_url)
+    assert plugin._watch_poll_once() is None
+    assert ctx.injected == []
+    assert (plugin._data_dir() / "run-notify.json").read_text(encoding="utf-8") == before
+
+
+def test_unseeded_poll_with_server_down_stays_unseeded(plugin, ctx, fake, chat, dead_url, monkeypatch):
+    monkeypatch.setenv("JOBVAULT_URL", dead_url)
+    assert plugin._watch_poll_once() is None
+    assert not (plugin._data_dir() / "run-notify.json").exists()
+
+
+def test_failed_state_write_skips_the_notification_instead_of_repeating_it(plugin, ctx, fake, chat, monkeypatch):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    real = plugin._write_json
+    monkeypatch.setattr(plugin, "_write_json", lambda name, value, base=None: False if name == "run-notify.json" else real(name, value, base))
+    plugin._watch_poll_once()
+    assert ctx.injected == []
+
+
+# ---- 체이스가 시작한 실행: 세션 알림, 유예
+
+
+def test_chase_started_run_also_notifies_its_own_session(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    plugin._watch_poll_once()
+    _finish(fake, RUN_ID)
+    plugin._watch_poll_once()
+    assert ctx.injected[0][1] is None and ctx.origins[0]["chat_id"] == HOME_CHAT  # 홈 채널
+    assert ctx.injected[1] == (ctx.injected[0][0], "agent:chase:desktop:ses_test")  # 시작한 세션
+    assert plugin._watch_load() == []  # 끝난 실행의 항목은 지운다
+
+
+def test_session_that_is_the_home_chat_is_not_notified_twice(plugin, ctx, fake, chat, monkeypatch):
+    monkeypatch.setattr(plugin, "_session_key", lambda: f"agent:chase:discord:group:{HOME_CHAT}:{USER}")
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    plugin._watch_poll_once()
+    _finish(fake, RUN_ID)
+    plugin._watch_poll_once()
+    assert len(ctx.injected) == 1 and ctx.origins[0] is not None
+
+
+def test_run_not_in_state_yet_is_kept_for_the_grace_period(plugin, ctx, fake, chat):
+    """버그 1: /api/state는 fs.watch 캐시라 방금 만든 실행이 바로 안 보인다. 시작 직후 감시를 버리면 안 된다."""
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    del fake.state["runs"][RUN_ID]  # 아직 캐시에 안 올라왔다
+    started = plugin._watch_load()[0]["started_at"]
+    plugin._watch_poll_once(now=started + 5)
+    assert [e["run_id"] for e in plugin._watch_load()] == [RUN_ID]
+
+    _put_run(fake, RUN_ID)  # 이제 보인다
+    plugin._watch_poll_once(now=started + 40)
+    _finish(fake, RUN_ID)
+    plugin._watch_poll_once(now=started + 70)
+    assert len(ctx.injected) == 2  # 홈 채널 + 시작한 세션
+    assert plugin._watch_load() == []
+
+
+def test_run_never_appearing_in_state_is_dropped_after_the_grace_period(plugin, ctx, fake, chat, caplog):
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    del fake.state["runs"][RUN_ID]
+    started = plugin._watch_load()[0]["started_at"]
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin._watch_poll_once(now=started + plugin.WATCH_GRACE + 1)
+    assert plugin._watch_load() == [] and ctx.injected == []
+    assert any(RUN_ID in r.getMessage() for r in caplog.records)
+
+
+def test_chase_started_entry_is_dropped_after_six_hours(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    started = plugin._watch_load()[0]["started_at"]
+    plugin._watch_poll_once(now=started + plugin.WATCH_MAX_AGE + 1)
+    assert plugin._watch_load() == []
+    _finish(fake, RUN_ID)
+    plugin._watch_poll_once()  # 세션 알림은 없지만 홈 채널에는 알린다
+    assert len(ctx.injected) == 1 and ctx.origins[0] is not None
+
+
+# ---- 알림 대상(origin)
+
+
+def test_run_notify_false_turns_off_the_home_channel_only(plugin, ctx, fake, chat):
+    chat.cfg["plugins"] = {"entries": {"jobvault": {"run_notify": False}}}
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    _start_run(ctx, fake)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    _finish(fake, RUN_ID)
+    plugin._watch_poll_once()
+    assert ctx.origins == [None] and ctx.injected[0][1] == "agent:chase:desktop:ses_test"  # 체이스가 시작한 것만 세션으로
+
+
+def test_notify_origin_override_replaces_autodetection(plugin, ctx, fake, chat):
+    chat.cfg["plugins"] = {"entries": {"jobvault": {"notify_origin": {"chat_id": "42", "user_id": "7", "chat_type": "group"}}}}
+    chat.env.clear()  # .env가 없어도 된다
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    assert ctx.origins == [{"platform": "discord", "chat_id": "42", "user_id": "7", "chat_type": "group"}]
+
+
+def test_origin_fills_blanks_from_profile_env_in_the_plugins_home(plugin, ctx, fake, chat, tmp_path):
+    """게이트웨이 한 프로세스가 여러 프로필을 돌리므로 os.environ이 아니라 프로필 홈에서 읽는다."""
+    chat.cfg["plugins"] = {"entries": {"jobvault": {"notify_origin": {"chat_type": "group"}}}}
+    chat.env["DISCORD_ALLOWED_USERS"] = "someone-name, 555 ,666"  # 이름은 건너뛰고 첫 숫자 id
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once(home=tmp_path)
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once(home=tmp_path)
+    assert ctx.origins == [{"platform": "discord", "chat_id": HOME_CHAT, "user_id": "555", "chat_type": "group"}]
+    assert chat.homes and all(h == tmp_path for h in chat.homes)
+
+
+def test_home_channel_falls_back_to_config_yaml_and_thread(plugin, chat):
+    chat.env.pop("DISCORD_HOME_CHANNEL")
+    chat.cfg["platforms"] = {"discord": {"home_channel": {"chat_id": "321", "thread_id": "654"}}}
+    origin, why = plugin._resolve_origin(chat.cfg, None)
+    assert why == ""
+    assert origin == {
+        "platform": "discord", "chat_id": "654", "thread_id": "654", "parent_chat_id": "321",
+        "chat_type": "thread", "user_id": USER,
+    }
+    chat.env["DISCORD_HOME_CHANNEL"] = "999"  # env가 config보다 먼저(cron과 같은 순서)
+    origin, _ = plugin._resolve_origin(chat.cfg, None)
+    assert origin["chat_id"] == "999" and "thread_id" not in origin
+
+
+@pytest.mark.parametrize("drop,expect", [("DISCORD_HOME_CHANNEL", "HOME_CHANNEL"), ("DISCORD_ALLOWED_USERS", "ALLOWED_USERS")])
+def test_missing_home_or_user_logs_a_warning_and_sends_nothing(plugin, ctx, fake, chat, caplog, drop, expect):
+    chat.env.pop(drop)
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin._watch_poll_once()
+    assert ctx.injected == []
+    assert any(r.levelno == logging.WARNING and expect in r.getMessage() for r in caplog.records)
+
+
+def test_default_chat_type_is_group_and_never_guessed(plugin, fake, chat):
+    """틀린 chat_type은 별도 세션 key가 되므로 dm·group을 번갈아 시도하지 않는다."""
     refusing = FakeCtx(accept_injection=False)
     plugin.register(refusing)
-    _start_run(refusing, fake)
-    plugin._stop_watchers()
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    assert plugin._watch_poll_once() == 0
-    assert len(refusing.injected) == 1
-    assert plugin._watch_load() == []
-
-
-def test_watch_keeps_entries_while_server_is_down(plugin, ctx, fake, dead_url, monkeypatch):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    monkeypatch.setenv("JOBVAULT_URL", dead_url)
-    assert plugin._watch_poll_once() == 1
-    assert len(plugin._watch_load()) == 1
-    assert ctx.injected == []
-
-
-def test_watch_gives_up_after_six_hours(plugin, ctx, fake):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    started = plugin._watch_load()[0]["started_at"]
-    assert plugin._watch_poll_once(now=started + plugin.WATCH_MAX_AGE + 1) == 0
-    assert plugin._watch_load() == []
-    assert ctx.injected == []
-
-
-def test_watch_drops_run_missing_from_state(plugin, ctx, fake):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    del fake.state["runs"][RUN_ID]
-    assert plugin._watch_poll_once() == 0
-    assert ctx.injected == []
-
-
-def test_watch_list_survives_gateway_restart(plugin, ctx, fake):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    fresh = FakeCtx()
-    plugin.register(fresh)  # 재시작: 감시 목록은 파일에 있다
-    fake.state["runs"][RUN_ID]["status"] = "done"
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
     plugin._watch_poll_once()
-    assert len(fresh.injected) == 1 and ctx.injected == []  # 새 ctx로 알린다
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    assert [o["chat_type"] for o in refusing.origins] == ["group"]
+    assert not hasattr(plugin, "_origin_variants")
+
+
+def test_dm_home_channel_via_notify_origin_chat_type(plugin, ctx, fake, chat):
+    chat.cfg["plugins"] = {"entries": {"jobvault": {"notify_origin": {"chat_type": "dm"}}}}
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    assert [o["chat_type"] for o in ctx.origins] == ["dm"]
+
+
+def _refuse_then_finish(plugin, fake, ctx_refusing):
+    plugin.register(ctx_refusing)
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+
+
+def test_refused_origin_logs_the_checklist(plugin, fake, chat, caplog):
+    refusing = FakeCtx(accept_injection=False)
+    _refuse_then_finish(plugin, fake, refusing)
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin._watch_poll_once()
+    assert [o["chat_type"] for o in refusing.origins] == ["group"]
+    assert any(r.levelno == logging.WARNING and "allow_gateway_injection" in r.getMessage() for r in caplog.records)
+
+
+def test_refused_notification_is_retried_by_a_process_that_can_deliver(plugin, fake, chat):
+    """이 프로세스에 게이트웨이가 없거나(inject_message가 False) 아직 안 떴을 때 알림이 영영 사라지면 안 된다.
+    같은 데이터 폴더를 보는 다른 쪽이 받아들이면 정확히 한 번만 알려진다."""
+    refusing = FakeCtx(accept_injection=False)
+    _refuse_then_finish(plugin, fake, refusing)
+    plugin._watch_poll_once()
+    assert len(refusing.injected) == 1  # 거절(group)
+    accepting = FakeCtx()
+    plugin.register(accepting)
+    plugin._watch_poll_once()
+    plugin._watch_poll_once()
+    assert len(accepting.injected) == 1 and accepting.origins[0]["chat_type"] == "group"
+
+
+def test_refused_notification_gives_up_after_the_attempt_cap(plugin, fake, chat, caplog):
+    refusing = FakeCtx(accept_injection=False)
+    _refuse_then_finish(plugin, fake, refusing)
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        for _ in range(plugin.NOTIFY_ATTEMPTS + 2):
+            plugin._watch_poll_once()
+    assert len(refusing.injected) == plugin.NOTIFY_ATTEMPTS
+    assert any("그만둡니다" in r.getMessage() for r in caplog.records)
+    saved = json.loads((plugin._data_dir() / "run-notify.json").read_text(encoding="utf-8"))
+    assert WEB_RUN in saved["notified"] and saved["pending"] == {}
+
+
+def test_run_being_sent_by_another_process_is_left_alone_until_its_lease_ends(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    path = plugin._data_dir() / "run-notify.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    now = time.time()
+    saved["pending"] = {WEB_RUN: {"attempts": 1, "lease": now + 30}}  # 다른 프로세스가 보내는 중
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    plugin._watch_poll_once(now=now)
+    assert ctx.injected == []
+    plugin._watch_poll_once(now=now + 31)  # 임대가 끝났다: 보낸 쪽이 죽었다고 보고 이어받는다
+    assert len(ctx.injected) == 1
+
+
+def test_inject_exception_does_not_break_the_poll(plugin, fake, chat):
+    class Boom(FakeCtx):
+        def inject_message(self, *a, **kw):
+            raise RuntimeError("gateway gone")
+
+    boom = Boom()
+    plugin.register(boom)
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    plugin._watch_poll_once()
+    _finish(fake, WEB_RUN)
+    assert plugin._watch_poll_once() == 0
+
+
+def test_session_notification_log_has_run_id_and_key_prefix_only(plugin, ctx, fake, chat, caplog):
+    _seed(plugin, fake)
+    _start_run(ctx, fake)
+    plugin._watch_poll_once()
+    _finish(fake, RUN_ID)
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin._watch_poll_once()
+    line = [r.getMessage() for r in caplog.records if "session_key=" in r.getMessage()]
+    assert len(line) == 1 and RUN_ID in line[0] and "agent:ch" in line[0] and "accepted=True" in line[0]
+    assert "agent:chase:desktop" not in line[0]  # key 전체는 남기지 않는다
+
+
+# ---- 스레드
 
 
 def _wait(cond, seconds=5.0):
@@ -362,109 +683,86 @@ def _wait(cond, seconds=5.0):
     return False
 
 
-def test_watcher_thread_is_single_daemon_and_ends_on_completion(plugin, ctx, fake):
-    _start_run(ctx, fake)  # 기본 간격(30초)으로 한 스레드가 이미 떴다
-    assert len(plugin._live_watchers()) == 1
-    assert plugin._ensure_watcher() is False  # 중복 시작 방지
-    thread = plugin._live_watchers()[0]
+def test_register_starts_one_always_on_daemon_thread(plugin, monkeypatch, tmp_path):
+    monkeypatch.setattr(plugin, "AUTOSTART_WATCHER", True)
+    plugin.register(FakeCtx())
+    [thread] = plugin._live_watchers()
     assert thread.daemon and thread.name == plugin.WATCH_THREAD_NAME
-
-    # 첫 순회는 즉시 돌았고 이제 30초를 잔다. 멈추고 짧은 간격의 새 스레드로 끝남 감지를 본다
-    plugin._stop_watchers()
-    assert _wait(lambda: not plugin._live_watchers())
-    assert plugin._ensure_watcher(interval=0.05) is True
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    assert _wait(lambda: len(ctx.injected) == 1)
-    assert _wait(lambda: not plugin._live_watchers())  # 볼 것이 없으면 스레드가 끝난다
+    assert plugin._ensure_watcher() is False  # 중복 시작 방지
+    plugin.register(FakeCtx(profile_name="pm"))  # 다른 에이전트는 건드리지 않는다
+    assert plugin._live_watchers() == [thread]
 
 
-def test_register_stops_previous_watcher(plugin, ctx, fake):
-    _start_run(ctx, fake)
-    assert len(plugin._live_watchers()) == 1
+def test_reload_replaces_the_thread(plugin, monkeypatch):
+    monkeypatch.setattr(plugin, "AUTOSTART_WATCHER", True)
+    plugin.register(FakeCtx())
+    [old] = plugin._live_watchers()
     plugin.register(FakeCtx())  # 재로드
-    assert _wait(lambda: not plugin._live_watchers())
+    assert _wait(lambda: not old.is_alive())
+    assert len(plugin._live_watchers()) == 1 and plugin._live_watchers()[0] is not old
 
 
-# ---------------------------------------------------------------- 리뷰 1차: 스레드의 데이터 폴더와 알림 로그
+def test_thread_keeps_running_with_nothing_to_watch_and_detects_endings(plugin, ctx, fake, chat):
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
+    assert plugin._ensure_watcher(interval=0.05) is True
+    time.sleep(0.2)
+    assert plugin._live_watchers() and ctx.injected == []  # 체이스 도구로 시작한 실행이 없어도 계속 본다
+    _finish(fake, WEB_RUN)
+    assert _wait(lambda: len(ctx.injected) == 1)
+    time.sleep(0.2)
+    assert len(ctx.injected) == 1
+    assert plugin._live_watchers()
 
 
-def test_watcher_thread_never_resolves_data_dir_itself(plugin, ctx, fake, tmp_path, monkeypatch):
-    """직접 띄운 스레드는 에이전트 범위(ContextVar)를 못 물려받으므로 `_data_dir()`를 부르면 안 된다.
+def test_thread_never_resolves_data_dir_or_home_itself(plugin, ctx, fake, chat, tmp_path, monkeypatch):
+    """직접 띄운 스레드는 에이전트 범위(ContextVar)를 못 물려받으므로 `_data_dir()`·`_hermes_home()`을 부르면 안 된다.
     범위가 잡힌 호출자(여기선 메인 스레드)가 풀어 둔 경로만 쓴다."""
     import threading
 
-    callers: list[int] = []
-
-    def scoped_data_dir():
-        callers.append(threading.get_ident())
-        if threading.get_ident() != main:
-            raise AssertionError("스레드가 범위 없이 _data_dir()를 불렀다")
-        return tmp_path
-
     main = threading.get_ident()
-    monkeypatch.setattr(plugin, "_data_dir", scoped_data_dir)
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    assert _wait(lambda: not plugin._live_watchers())
 
+    def scoped(value):
+        def resolve():
+            if threading.get_ident() != main:
+                raise AssertionError("스레드가 범위 없이 경로를 풀었다")
+            return value
+
+        return resolve
+
+    monkeypatch.setattr(plugin, "_data_dir", scoped(tmp_path))
+    monkeypatch.setattr(plugin, "_hermes_home", scoped(tmp_path))
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
     assert plugin._ensure_watcher(interval=0.05) is True
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    assert _wait(lambda: len(ctx.injected) == 1)  # 스레드가 목록을 읽고 알렸다
-    assert _wait(lambda: not plugin._live_watchers())
-    assert plugin._watch_load() == []  # 스레드가 같은 파일에서 지웠다
-    assert set(callers) == {main}
+    _finish(fake, WEB_RUN)
+    assert _wait(lambda: len(ctx.injected) == 1)
+    assert chat.homes and all(h == tmp_path for h in chat.homes)  # 알림 때 프로필 홈을 그대로 넘겼다
 
 
-def test_thread_keeps_reading_the_resolved_dir_even_if_scope_moves(plugin, ctx, fake, tmp_path, monkeypatch):
-    """스레드가 도는 동안 `_data_dir()`가 다른 곳(루트 홈)을 가리켜도 처음 풀어 둔 경로를 쓴다."""
+def test_thread_keeps_using_the_resolved_dir_even_if_scope_moves(plugin, ctx, fake, chat, tmp_path, monkeypatch):
     other = tmp_path / "root-home"
     other.mkdir()
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    assert _wait(lambda: not plugin._live_watchers())
+    _seed(plugin, fake)
+    _put_run(fake, WEB_RUN)
     assert plugin._ensure_watcher(interval=0.05) is True
     monkeypatch.setattr(plugin, "_data_dir", lambda: other)  # 범위를 잃은 곳의 모양
-    fake.state["runs"][RUN_ID]["status"] = "done"
+    _finish(fake, WEB_RUN)
     assert _wait(lambda: len(ctx.injected) == 1)
     assert list(other.iterdir()) == []  # 엉뚱한 폴더에는 아무것도 안 썼다
 
 
-def test_ensure_watcher_skips_when_data_dir_unresolvable(plugin, ctx, fake, monkeypatch):
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    assert _wait(lambda: not plugin._live_watchers())
-
+def test_ensure_watcher_skips_when_data_dir_unresolvable(plugin, ctx, monkeypatch):
     def gone():
         raise FileNotFoundError("agent deleted")
 
     monkeypatch.setattr(plugin, "_data_dir", gone)
     assert plugin._ensure_watcher() is False
+    assert plugin._live_watchers() == []
 
 
-def test_accepted_notification_is_logged_with_run_id_and_key_prefix(plugin, ctx, fake, caplog):
-    import logging
-
-    _start_run(ctx, fake)
-    plugin._stop_watchers()
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
-        plugin._watch_poll_once()
-    line = [r.getMessage() for r in caplog.records if "알림" in r.getMessage() and r.levelno == logging.INFO]
-    assert len(line) == 1
-    assert RUN_ID in line[0] and "agent:ch" in line[0] and "accepted=True" in line[0]
-    assert "agent:chase:desktop" not in line[0]  # key 전체는 남기지 않는다
-
-
-def test_refused_notification_logs_accepted_false_and_warning(plugin, fake, caplog):
-    import logging
-
-    refusing = FakeCtx(accept_injection=False)
-    plugin.register(refusing)
-    _start_run(refusing, fake)
-    plugin._stop_watchers()
-    fake.state["runs"][RUN_ID]["status"] = "done"
-    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
-        plugin._watch_poll_once()
-    msgs = [(r.levelno, r.getMessage()) for r in caplog.records]
-    assert any("accepted=False" in m for _, m in msgs)
-    assert any(lv == logging.WARNING and "allow_gateway_injection" in m for lv, m in msgs)
+def test_hook_restarts_a_dead_thread(plugin, ctx, fake, chat, monkeypatch):
+    monkeypatch.setattr(plugin, "AUTOSTART_WATCHER", True)
+    assert plugin._live_watchers() == []
+    _hook(ctx)(session_id="s1")
+    assert len(plugin._live_watchers()) == 1

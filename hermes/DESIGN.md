@@ -67,7 +67,7 @@ hermes/
 | `jobvault_list_applications` | 지원 목록(단계, 다음 일정, 낸 이력서 판) |
 | `jobvault_set_job_triage` | 공고 triage 변경(`interested|later|skipped|new`). `PATCH /api/jobs/:id` |
 | `jobvault_upsert_application` | 지원 기록 추가 또는 단계·메모 변경. `POST/PATCH /api/applications` |
-| `jobvault_start_run` | 조사 실행 시작(`find-jobs`, `update-jobs`, `research-company` 등). 시작한 실행 id와 이 세션의 session key를 플러그인 상태에 기록(아래 "실행 감시") |
+| `jobvault_start_run` | 조사 실행 시작(`find-jobs`, `update-jobs`, `research-company` 등). 시작한 실행 id와 이 세션의 session key를 플러그인 상태에 기록해 끝났을 때 이 세션에도 알리게 한다(아래 "실행 감시") |
 | `jobvault_run_status` | 실행 하나의 상태와 로그 끝 30줄 |
 
 쓰기 도구(`set_job_triage`, `upsert_application`, `start_run`)는 체이스 SOUL의 "밖으로 나가는 행동" 기준에 해당하지 않는 내부 기록이지만, 도구 description에 "은우가 요청했거나 대화에서 합의한 경우에만 쓴다"를 넣는다.
@@ -81,10 +81,13 @@ hermes/
    - 변화 예: `새 공고 3건(최고 82점 ○○)`, `지원 ○○: applied → interview`, `실행 find-jobs 끝남(성공, 새 공고 7)`.
    - 서버가 꺼져 있으면 아무것도 주입하지 않는다(턴을 막지 않는다). 훅은 1초 안에 끝나야 한다. 상태 조회 타임아웃 1초, 실패 시 None.
    - 세션별 마지막 지문은 플러그인 데이터 폴더(`<hermes home>/plugin-data/jobvault/`)에 저장한다. 문서 "Store durable state" 절의 헬퍼를 쓴다.
-3. **밀어 주기 — 실행 감시.** `jobvault_start_run`이 시작한 실행은 백그라운드 스레드가 30초 간격으로 `/api/state`의 `runs[id].status`를 본다. 끝나면(성공·실패·멈춤) 시작한 세션에 `ctx.inject_message("[jobvault] 실행 <task> 끝남: <요약>. jobvault_overview로 결과를 확인하고 은우에게 보고해.", session_key=<그 세션>)`으로 알린다.
-   - session key는 도구 호출 맥락에서 얻는다(`gateway.session_context.get_session_env` 또는 핸들러 kwargs — Hermes 소스에서 실제 이름을 확인해 쓴다). 못 얻으면 감시는 하되 주입은 생략하고 2번(다음 턴 알림)에 맡긴다.
-   - 감시 대상은 플러그인 데이터에 저장해 게이트웨이 재시작 뒤에도 이어 본다. 끝난 실행은 지운다. 6시간 넘게 안 끝나면 감시를 그만둔다.
-   - `inject_message`는 `plugins.entries.jobvault.allow_gateway_injection: true`가 있어야 동작한다. 없으면 False가 돌아오므로 로그만 남긴다.
+3. **밀어 주기 — 실행 감시.** 누가 시작했든(jobvault 웹 버튼, 서버 예약기, Desktop 화면, 체이스 도구) 조사 실행이 끝나면 체이스의 Discord 홈 채널로 알린다.
+   - 체이스 프로필이 로드될 때(`register`) 감시 스레드 하나가 뜬다. 5분마다 `/api/state`의 `runs`를 보고, 끝난 실행(`done`·`failed`·`check-failed`)을 홈 채널에 `ctx.inject_message("[jobvault] 실행 <task> 끝남: <요약>. jobvault_overview로 결과를 확인하고 은우에게 보고해.", origin=<홈 채널>)`로 알린다. 누가 시작했는지는 알 수 없으니 문구에 쓰지 않는다. `stopped`는 알리지 않는다(jobvault 서버의 macOS 알림과 같은 기준). 서버가 꺼져 있으면 조용히 기다린다.
+   - **중복·폭주 방지.** 알린 실행 id와 보고 있는 실행을 플러그인 데이터(`run-notify.json`)에 저장한다. 처음 켜졌을 때(파일이 없을 때) 이미 끝나 있던 실행은 알리지 않고 기억만 한다. 그 뒤 게이트웨이가 꺼져 있는 사이 끝난 실행은 시작이 24시간 안이고 아직 안 알렸으면 한 번 알린다. 알림은 **보내기 전에** 60초 임대(`pending`)를 기억에 쓴다. 쓰기에 실패하면 이번 알림을 건너뛰고, 임대가 살아 있는 실행은 다른 스레드·프로세스가 건드리지 않는다. 받아들여지면 알린 것으로 적는다. 거절되면(게이트웨이가 아직 안 떴거나 이 프로세스에 게이트웨이가 없을 때) 다음 훑기에 다시 시도하고, 3번(`NOTIFY_ATTEMPTS`) 거절되면 그만둔다. 그만둔 알림은 다음 턴 `pre_llm_call` 훅이 「실행 끝남」으로 알려 준다.
+   - **알림 대상(origin).** `{platform: discord, chat_id: <홈 채널>, user_id: <허용 사용자>, chat_type}`. 홈 채널과 사용자는 체이스 프로필의 `.env`(`DISCORD_HOME_CHANNEL`, 없으면 `config.yaml`의 `platforms.discord.home_channel`, 그리고 `DISCORD_ALLOWED_USERS`의 첫 숫자 id)에서 읽는다. 게이트웨이는 여러 프로필을 한 프로세스로 돌리므로 `os.environ`이 아니라 플러그인이 로드된 프로필 홈에서 `agent.secret_scope.build_profile_secret_scope`로 읽는다. `chat_type`은 `notify_origin.chat_type`이 있으면 그것, 없으면 스레드 홈이면 `thread`, 아니면 `group`이다(Discord 홈 채널은 서버 채널). 틀린 chat_type은 별도 세션 key가 되므로 추측해 번갈아 시도하지 않는다. 홈 채널이 DM이면 `notify_origin.chat_type: dm`으로 바꾼다. 홈 채널·사용자를 못 구하면 알리지 않고 경고만 남긴다.
+   - **체이스가 도구로 시작한 실행**은 시작한 세션도 알린다. `jobvault_start_run`이 실행 id와 session key를 `watch.json`에 적어 두고, 끝나면 홈 채널과 별개로 `session_key=`로 한 번 더 알린다(그 세션이 이미 홈 채널이면 건너뛴다). `watch.json`은 "어느 세션에 알릴지"만 담고 감시 대상을 정하지 않는다. 시작 직후 `/api/state`(fs.watch 캐시)에 아직 안 보이는 실행은 2분(`WATCH_GRACE`) 기다린다. 그 뒤에도 안 보이면 세션 알림 항목만 지운다(홈 채널 알림은 그 실행이 나중에 상태에 나타나 끝나면 그대로 간다). 6시간이 지난 항목도 지운다.
+   - 설정(체이스 `config.yaml`의 `plugins.entries.jobvault`): `allow_gateway_injection: true`(필수), `run_notify`(기본 true, false면 홈 채널 알림만 끈다), `notify_origin`(`platform`·`chat_id`·`thread_id`·`user_id`·`chat_type`: 주면 자동 탐지 대신 쓰고, 빈 칸만 홈 채널·허용 사용자로 채운다).
+   - `inject_message`가 `origin`으로 보내려면 그 chat에 사람 메시지가 한 번은 들어와 있어야 하고, `user_id`가 게이트웨이 허용 목록을 통과해야 한다(Hermes `plugins.md` "Injecting Messages", `gateway/run_plugin_injection.py`).
 
 ### 스킬 (`skills/jobvault/SKILL.md`)
 `ctx.register_skill("jobvault", path)`로 등록. 내용:
@@ -144,6 +147,11 @@ jobvault 웹 화면을 옮기지 않는다. **Hermes에 맞게 다시 설계한�
 - 개발 중에는 Desktop 반쪽만 `~/.hermes/desktop-plugins/jobvault/plugin.js`에 복사해 hot reload로 다듬는다. 통합 패키지를 설치하기 전에 그 폴더를 지운다(같은 id 충돌).
 
 ## 알려진 제약
+- **홈 채널 알림은 그 채널에 사람 메시지가 한 번은 있어야 간다.** Hermes는 사람이 아직 말하지 않은 chat에 플러그인이 대화를 열게 두지 않는다(`inject_message`가 False). 체이스 Discord 홈 채널에서 체이스에게 한 번 말을 걸어 둔다. 거절되면 로그에 확인할 것이 남고, 알림은 다음 턴 훅에 맡긴다.
+- 홈 채널이 DM인지 서버 채널인지는 `.env`로 알 수 없어 서버 채널(`group`)로 본다. DM이 홈 채널이면 `notify_origin.chat_type: dm`을 준다.
+- 허용 사용자가 여러 명이면 첫 숫자 id의 이름으로 알린다. 다르게 하려면 `notify_origin.user_id`.
+- Desktop·CLI 세션은 session key를 읽는 공개 방법이 없어(`hermes_cli.plugin_session.session_key()`는 비공개 seam이고 도구 핸들러 kwargs에는 key가 없다) 체이스 도구로 시작한 실행의 세션 알림이 빈 key로 남을 수 있다. 홈 채널 알림이 주 경로라 그대로 둔다.
+- 감시 스레드는 게이트웨이 프로세스가 살아 있는 동안만 돈다. 재로드로 스레드가 겹치는 짧은 사이에는 재로드 전·후 모듈의 잠금이 달라 같은 실행이 한 번 더 알려질 수 있다(알린 기록은 파일이라 그 뒤로는 되풀이하지 않는다).
 - Desktop의 jobvault 페이지와 카드는 jobvault가 켜진 에이전트가 창의 활성 에이전트일 때 데이터를 받는다. 모든 에이전트에 켜 두므로 보통 늘 열린다. 새 에이전트는 따로 켜야 한다.
 - 백엔드 라우트는 게이트웨이 시작 때 붙는다. Python 반쪽을 바꾸면 게이트웨이를 재시작해야 반영된다(게이트웨이는 모든 프로필 공용).
 
@@ -151,8 +159,9 @@ jobvault 웹 화면을 옮기지 않는다. **Hermes에 맞게 다시 설계한�
 - 회사 아이콘은 글자 아바타로 그린다. `ctx.rest`는 JSON 응답 전용이고 `<img src>`는 게이트웨이 인증을 싣지 못한다. 프록시의 `/companies/{id}/icon`은 남겨 둔다.
 - 프록시는 잘못된 id에 400을 준다. 404는 화면이 "체이스가 아닌 에이전트"로 읽기 때문이다.
 - 에이전트 전환 버튼은 없다. SDK에 공개된 전환 동작이 없어 안내문만 둔다.
-- Desktop 화면이나 ⌘K에서 시작한 실행은 감시 대상이 아니다(시작한 대화가 없다). 끝난 사실은 다음 턴의 `pre_llm_call` 알림으로 체이스가 안다.
-- 감시 스레드는 훅·도구 안에서 미리 풀어 둔 데이터 폴더 경로만 쓴다. 직접 띄운 스레드는 에이전트 범위(`hermes_scope`의 ContextVar)를 물려받지 않는다.
+- 감시는 체이스가 시작한 실행에 한정하지 않고 모든 실행을 상시로 본다(처음엔 `jobvault_start_run`으로 시작한 실행만 봤는데, 웹 버튼·서버 예약기·Desktop에서 시작한 실행은 시작한 대화가 없어 알리지 못했다). 알림은 홈 채널 origin이 기본이고, 체이스 도구로 시작한 실행만 시작한 세션에도 간다.
+- 시작 직후의 실행을 버리던 버그를 고쳤다. `/api/state`는 jobvault 서버의 fs.watch 캐시라 방금 만든 실행이 바로 안 보이는데, 예전 감시는 상태에 없으면 그 자리에서 버렸다. 이제 감시가 실행 목록 전체를 보므로 늦게 나타나도 잡히고, `watch.json` 항목(세션 알림용)만 2분 유예한다.
+- 감시 스레드는 `register`·훅·도구 안에서 미리 풀어 둔 데이터 폴더와 프로필 홈 경로만 쓴다. 직접 띄운 스레드는 에이전트 범위(`hermes_scope`의 ContextVar)를 물려받지 않는다. `register`는 범위 안에서 불린다(`hermes_cli/plugins_loader.py`의 `_load_plugin`이 `_plugin_home_scope(owner_home)`로 감싸고, 로드 워커 스레드는 `copy_context()`로 그 범위를 물려받는다). 알림 때는 풀어 둔 프로필 홈으로 `config.yaml`과 `.env`를 읽는다.
 
 ## 검증
 - `uv run --with pytest --with fastapi --with httpx python -m pytest hermes/jobvault/tests` (Hermes 런타임 파이썬에는 pytest·fastapi가 없다. 테스트는 Hermes를 import하지 않게 짠다: `register(ctx)` 배선은 가짜 ctx로 시험)

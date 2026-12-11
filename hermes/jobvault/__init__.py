@@ -6,18 +6,21 @@
 세 겹으로 체이스가 상태를 안다.
 1. 도구: 언제든 조회·기록(tools.py)
 2. pre_llm_call 훅: 세션마다 마지막으로 알린 지문과 달라진 것만 턴 앞에 붙인다
-3. 실행 감시: jobvault_start_run이 시작한 실행이 끝나면 시작한 세션에 inject_message로 알린다
+3. 실행 감시: 누가 시작했든(웹 버튼, 서버 예약기, Desktop, 체이스 도구) jobvault의 실행이 끝나면
+   체이스의 홈 채널(Discord)에 inject_message(origin=)로 알린다. 체이스 도구로 시작한 실행은 시작한 세션에도 알린다
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import client as _client
 from . import digest, tools
@@ -29,13 +32,21 @@ TOOLSET = "jobvault"
 AGENT_PROFILE = "chase"  # 도구·훅·스킬을 받는 에이전트. JOBVAULT_AGENT_PROFILE로 바꾼다
 
 HOOK_TIMEOUT = 1.0  # pre_llm_call의 상태 조회 제한(초). 턴을 막지 않는다
-WATCH_INTERVAL = 30.0  # 실행 감시 간격(초)
-WATCH_MAX_AGE = 6 * 3600  # 이보다 오래 안 끝나면 감시를 그만둔다(초)
+WATCH_INTERVAL = 300.0  # 실행 감시 간격(초). 조사는 수 분~수십 분 걸려 5분이면 충분하다
+WATCH_MAX_AGE = 6 * 3600  # 체이스가 시작한 실행이 이보다 오래 안 끝나면 세션 알림 대상에서 뺀다(초)
+WATCH_GRACE = 120.0  # 시작한 실행이 서버 상태에 아직 안 보여도 이 시간은 기다린다(초). /api/state는 fs.watch 캐시라 늦다
+WATCH_CATCHUP = 24 * 3600  # 게이트웨이가 꺼진 사이 끝난 실행은 시작이 이 안이면 한 번 알린다(초)
 WATCH_THREAD_NAME = "jobvault-run-watch"
+AUTOSTART_WATCHER = True  # register가 감시 스레드를 바로 띄운다(테스트가 끈다)
+NOTIFIED_KEEP = 500  # 알린 실행 id를 기억하는 수 상한
+NOTIFY_ATTEMPTS = 3  # 알림이 거절돼도 이 횟수까지는 다음 훑기에 다시 시도한다(게이트웨이가 아직 안 떴을 때 등)
+NOTIFY_LEASE = 60.0  # 보내는 중인 실행은 이 시간 동안 다른 스레드·프로세스가 건드리지 않는다(초)
+NOTIFIED_STATUSES = ("done", "failed", "check-failed")  # stopped는 알리지 않는다(jobvault 서버 알림과 같은 기준)
 FINGERPRINT_KEEP = 200  # 지문을 기억하는 세션 수 상한
 
 _DIGEST_FILE = "digest-state.json"
-_WATCH_FILE = "watch.json"
+_WATCH_FILE = "watch.json"  # 체이스 도구로 시작한 실행: 어느 세션에 알릴지
+_NOTIFY_FILE = "run-notify.json"  # 상시 감시의 기억: 처음 훑었는지, 보고 있는 실행, 이미 알린 실행
 
 _FILE_LOCK = threading.RLock()  # 같은 프로세스 안의 세션들이 지문·감시 파일을 동시에 고친다
 _PLUGIN: dict[str, Any] = {"ctx": None}  # register가 넣는 ctx(감시 스레드가 inject_message에 쓴다)
@@ -139,7 +150,7 @@ def _pre_llm_call(session_id: str = "", **_: Any) -> dict | None:
     try:
         if not session_id:
             return None
-        _ensure_watcher()
+        _autostart_watcher()
         state = _client.JobvaultClient(timeout=HOOK_TIMEOUT).get("/api/state", timeout=HOOK_TIMEOUT)
         if not isinstance(state, dict):
             return None
@@ -160,6 +171,10 @@ def _pre_llm_call(session_id: str = "", **_: Any) -> dict | None:
 
 
 # ---------------------------------------------------------------- 실행 감시
+#
+# 상시 감시: 게이트웨이가 체이스 프로필을 올리면(register) 스레드 하나가 5분마다 `/api/state`의 runs를 본다.
+# 누가 시작했든 실행이 끝나면(done·failed·check-failed. stopped는 제외) 체이스의 홈 채널로 알린다.
+# `watch.json`은 체이스 도구(jobvault_start_run)로 시작한 실행의 "어느 세션에 알릴지"만 담는다. 감시 대상을 정하지 않는다.
 
 
 def _watch_load(base: Path | None = None) -> list[dict]:
@@ -172,11 +187,14 @@ def _watch_add(run_id: str, task: str, kwargs: dict) -> None:
     sid = str(kwargs.get("session_id") or "")
     if not key and sid.startswith("ses_"):
         key = sid  # Desktop·TUI는 durable `ses_…` id가 곧 key다
+    if not key:
+        # Desktop·CLI 세션은 id가 `local-…`이고 key를 읽는 공개 방법이 없다(README 알려진 제약). 홈 채널 알림이 주 경로다
+        logger.info("jobvault: 실행 %s를 시작한 세션의 key를 못 읽었습니다(session_id=%s…)", run_id, sid[:10])
     with _FILE_LOCK:
         entries = [e for e in _watch_load() if e["run_id"] != run_id]
         entries.append({"run_id": run_id, "task": task, "session_key": key, "session_id": sid, "started_at": time.time()})
         _write_json(_WATCH_FILE, entries)
-    _ensure_watcher()
+    _autostart_watcher()
 
 
 def _summarize_run(run: dict) -> str:
@@ -193,112 +211,376 @@ def _summarize_run(run: dict) -> str:
     return ", ".join(parts)
 
 
-def _watch_poll_once(now: float | None = None, base: Path | None = None) -> int:
-    """감시 목록을 한 번 훑는다. 아직 보는 실행 수를 돌려준다(0이면 스레드가 끝난다).
-    `base`는 스레드가 쓰는, 미리 풀어 둔 데이터 폴더다(없으면 `_data_dir()`)."""
+def _epoch(value: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _notify_load(base: Path | None = None) -> dict:
+    data = _read_json(_NOTIFY_FILE, {}, base)
+    data = data if isinstance(data, dict) else {}
+    running = data.get("running")
+    notified = data.get("notified")
+    pending = data.get("pending")  # 알리는 중이거나 거절돼 다시 시도할 실행: {id: {attempts, lease}}
+    return {
+        "seeded": data.get("seeded") is True,  # 깨진 파일은 처음으로 본다: 알림을 잃을 뿐 같은 알림을 되풀이하지 않는다
+        "running": {str(k): v for k, v in running.items() if isinstance(v, dict)} if isinstance(running, dict) else {},
+        "notified": [str(x) for x in notified] if isinstance(notified, list) else [],
+        "pending": {str(k): v for k, v in pending.items() if isinstance(v, dict)} if isinstance(pending, dict) else {},
+    }
+
+
+def _watch_poll_once(now: float | None = None, base: Path | None = None, home: Path | None = None) -> int | None:
+    """실행 목록을 한 번 훑고 새로 끝난 실행을 알린다. 지금 running인 실행 수를 돌려준다(서버가 꺼져 있으면 None).
+    `base`는 스레드가 쓰는, 미리 풀어 둔 데이터 폴더(없으면 `_data_dir()`), `home`은 프로필 홈이다."""
     now = time.time() if now is None else now
-    with _FILE_LOCK:
-        entries = _watch_load(base)
-    if not entries:
-        return 0
     try:
         state = _client.JobvaultClient(timeout=10).get("/api/state")
-        runs = state.get("runs") if isinstance(state, dict) else None
     except (_client.JobvaultUnavailable, _client.JobvaultError):
-        runs = None  # 서버가 꺼졌다: 실행은 그대로 두고 6시간 상한만 본다
-    keep: list[dict] = []
-    done: list[tuple[dict, dict]] = []
-    for entry in entries:
-        if now - float(entry.get("started_at") or 0) > WATCH_MAX_AGE:
-            logger.info("jobvault: 실행 %s가 6시간 넘게 안 끝나 감시를 그만둡니다", entry["run_id"])
-            continue
-        if runs is None:
-            keep.append(entry)
-            continue
-        run = runs.get(entry["run_id"])
-        if not isinstance(run, dict):
-            logger.info("jobvault: 실행 %s가 서버 상태에 없어 감시를 그만둡니다", entry["run_id"])
-            continue
-        if run.get("status") == "running":
-            keep.append(entry)
-        else:
-            done.append((entry, run))
-    if len(keep) != len(entries):
-        # 목록에서 지우는 것과 알릴 몫을 한꺼번에 가져간다. 스레드가 둘 겹쳐도(재로드 직후) 알림은 한 번만 나간다
-        with _FILE_LOCK:
-            current = {e["run_id"]: e for e in _watch_load(base)}
-            dropped = {e["run_id"] for e in entries} - {e["run_id"] for e in keep}
-            done = [(e, r) for e, r in done if e["run_id"] in current]
-            _write_json(_WATCH_FILE, [e for rid, e in current.items() if rid not in dropped], base)
-    for entry, run in done:
-        _notify_run_done(entry, run)
-    return len(keep)
+        return None  # 서버가 꺼졌다: 기억은 그대로 두고 조용히 기다린다
+    runs = state.get("runs") if isinstance(state, dict) else None
+    if not isinstance(runs, dict):
+        return None
+    claimed: list[tuple[dict, dict]] = []
+    with _FILE_LOCK:
+        mem = _notify_load(base)
+        entries = {e["run_id"]: e for e in _watch_load(base)}
+        notified = mem["notified"]
+        known = set(notified)
+        pending = mem["pending"]
+        attempts: dict[str, int] = {}
+        running: dict[str, dict] = {}
+        for run_id, run in runs.items():
+            if not isinstance(run, dict):
+                continue
+            status = run.get("status")
+            if status == "running":
+                running[run_id] = mem["running"].get(run_id) or {"since": now}
+                continue
+            if run_id in known:
+                continue
+            if not mem["seeded"]:
+                notified.append(run_id)  # 처음 켰을 때 이미 끝나 있던 실행은 알리지 않고 기억만 한다
+                continue
+            started = _epoch(run.get("startedAt"))
+            # 보고 있던 실행이거나, 게이트웨이가 꺼진 사이 끝났어도 시작이 24시간 안이면 한 번 알린다
+            seen = run_id in mem["running"] or run_id in pending  # 보고 있었거나 이미 알리던 실행
+            if not seen and not (started is not None and now - started <= WATCH_CATCHUP):
+                continue
+            if status == "stopped":
+                notified.append(run_id)
+                pending.pop(run_id, None)
+            elif status in NOTIFIED_STATUSES:
+                lease = pending.get(run_id) or {}
+                if float(lease.get("lease") or 0) > now:
+                    continue  # 다른 스레드·프로세스가 보내는 중이다
+                attempts[run_id] = int(lease.get("attempts") or 0) + 1
+                pending[run_id] = {"attempts": attempts[run_id], "lease": now + NOTIFY_LEASE}
+                claimed.append((entries.get(run_id) or {}, dict(run, id=run_id)))
+        kept: dict[str, dict] = {}
+        for run_id, entry in entries.items():
+            age = now - float(entry.get("started_at") or 0)
+            run = runs.get(run_id)
+            if age > WATCH_MAX_AGE:
+                logger.info("jobvault: 실행 %s가 6시간 넘게 안 끝나 세션 알림 대상에서 뺍니다", run_id)
+            elif not isinstance(run, dict):
+                if age <= WATCH_GRACE:  # /api/state는 fs.watch 캐시라 방금 만든 실행은 한동안 안 보인다
+                    kept[run_id] = entry
+                else:
+                    logger.info("jobvault: 실행 %s가 %d초가 지나도 서버 상태에 없어 세션 알림 대상에서 뺍니다", run_id, WATCH_GRACE)
+            elif run.get("status") == "running":
+                kept[run_id] = entry
+        pending = {k: v for k, v in pending.items() if k in runs and k not in set(notified)}
+        saved = _write_json(
+            _NOTIFY_FILE,
+            {"seeded": True, "running": running, "notified": notified[-NOTIFIED_KEEP:], "pending": pending}, base,
+        )
+        if not saved:
+            logger.warning("jobvault: 실행 알림 기록을 쓰지 못해 이번 알림을 건너뜁니다(같은 알림이 되풀이되지 않게)")
+            return len(running)
+        if set(kept) != set(entries):
+            _write_json(_WATCH_FILE, list(kept.values()), base)
+    results = [(run, _notify_run_done(entry, run, home)) for entry, run in claimed]
+    if results:
+        _settle(results, attempts, now, base)
+    return len(running)
 
 
-def _notify_run_done(entry: dict, run: dict) -> None:
-    key = entry.get("session_key") or ""
-    if not key:
-        logger.info("jobvault: 실행 %s 끝남. 세션 key가 없어 알림은 다음 턴 훅에 맡깁니다", entry["run_id"])
-        return
+def _settle(results: list[tuple[dict, bool]], attempts: dict[str, int], now: float, base: Path | None) -> None:
+    """보낸 결과를 기억에 적는다. 받아들여졌으면 알린 것으로, 거절됐으면 횟수를 채울 때까지 다음 훑기에 다시 시도한다.
+    (게이트웨이가 아직 안 떴거나, 이 프로세스에 게이트웨이가 없을 때 알림이 영영 사라지지 않게)"""
+    with _FILE_LOCK:
+        mem = _notify_load(base)
+        for run, delivered in results:
+            run_id = str(run.get("id") or "")
+            tries = attempts.get(run_id, 1)
+            if delivered or tries >= NOTIFY_ATTEMPTS:
+                if not delivered:
+                    logger.warning("jobvault: 실행 %s 알림이 %d번 거절돼 그만둡니다. 다음 턴 훅에 맡깁니다", run_id, tries)
+                mem["pending"].pop(run_id, None)
+                mem["notified"].append(run_id)
+            else:
+                mem["pending"][run_id] = {"attempts": tries, "lease": 0}
+        if not _write_json(
+            _NOTIFY_FILE, {"seeded": True, "running": mem["running"], "notified": mem["notified"][-NOTIFIED_KEEP:], "pending": mem["pending"]}, base
+        ):
+            logger.warning("jobvault: 알림 결과를 기록하지 못했습니다. 같은 알림이 한 번 더 갈 수 있습니다")
+
+
+# ---- 알림 대상
+
+_DEFAULT_PLATFORM = "discord"
+
+
+def _hermes_home() -> Path | None:
+    """지금 범위(register·훅·도구)의 프로필 홈. 테스트가 바꿔 끼운다."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return None
+
+
+@contextlib.contextmanager
+def _home_scope(home: Path | None) -> Iterator[None]:
+    """스레드에는 에이전트 범위가 없으므로, 풀어 둔 프로필 홈을 잠깐 현재 홈으로 묶는다(없으면 그대로)."""
+    token = None
+    reset = None
+    if home is not None:
+        try:
+            from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+            token, reset = set_hermes_home_override(home), reset_hermes_home_override
+        except Exception:
+            token = None
+    try:
+        yield
+    finally:
+        if token is not None and reset is not None:
+            reset(token)
+
+
+def _load_config(home: Path | None) -> dict:
+    """프로필의 config.yaml. 못 읽으면 빈 설정."""
+    try:
+        with _home_scope(home):
+            from hermes_cli.config import load_config_readonly
+
+            cfg = load_config_readonly()
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception as exc:
+        logger.debug("jobvault: config를 읽지 못했습니다: %s", exc)
+        return {}
+
+
+def _profile_env(home: Path | None) -> dict[str, str]:
+    """프로필의 `.env`(DISCORD_HOME_CHANNEL, DISCORD_ALLOWED_USERS 등). 게이트웨이 한 프로세스가 여러 프로필을 돌리므로
+    os.environ이 아니라 그 프로필 홈에서 읽는다(`agent.secret_scope.build_profile_secret_scope`)."""
+    if home is None:
+        return {}
+    try:
+        from agent.secret_scope import build_profile_secret_scope
+
+        return {str(k): str(v) for k, v in dict(build_profile_secret_scope(Path(home))).items()}
+    except Exception as exc:
+        logger.debug("jobvault: 프로필 .env를 읽지 못했습니다: %s", exc)
+        return {}
+
+
+def _dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _plugin_settings(cfg: dict) -> dict:
+    """`plugins.entries.jobvault`."""
+    return _dict(_dict(_dict(cfg.get("plugins")).get("entries")).get(PLUGIN_NAME))
+
+
+def _clean(value: Any) -> str:
+    return "" if value is None or isinstance(value, (dict, list)) else str(value).strip()
+
+
+def _flag(value: Any, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off", "")
+    return bool(value)
+
+
+def _resolve_origin(cfg: dict, home: Path | None) -> tuple[dict | None, str]:
+    """알림을 보낼 chat의 origin(SessionSource.to_dict() 모양). 못 구하면 (None, 이유).
+
+    `plugins.entries.jobvault.notify_origin`(platform·chat_id·thread_id·user_id·chat_type)이 있으면 그것이 먼저고,
+    빈 칸은 프로필의 홈 채널과 허용 사용자로 채운다. 홈 채널은 `<PLATFORM>_HOME_CHANNEL`(.env) → config.yaml
+    `platforms.<platform>.home_channel` 순서(cron `_get_home_target_chat_id`와 같다), 사용자는 `<PLATFORM>_ALLOWED_USERS`의 첫 id다."""
+    override = _dict(_plugin_settings(cfg).get("notify_origin"))
+    platform = (_clean(override.get("platform")) or _DEFAULT_PLATFORM).lower()
+    prefix = platform.upper()
+    env = _profile_env(home)
+    saved = _dict(_dict(_dict(cfg.get("platforms")).get(platform)).get("home_channel"))
+    chat_id = _clean(override.get("chat_id"))
+    if chat_id:
+        thread_id = _clean(override.get("thread_id"))
+    elif _clean(env.get(f"{prefix}_HOME_CHANNEL")):
+        chat_id = _clean(env.get(f"{prefix}_HOME_CHANNEL"))
+        thread_id = _clean(env.get(f"{prefix}_HOME_CHANNEL_THREAD_ID"))
+    else:
+        chat_id = _clean(saved.get("chat_id"))
+        thread_id = _clean(saved.get("thread_id"))
+    if not chat_id:
+        return None, f"{prefix}_HOME_CHANNEL(또는 notify_origin.chat_id)이 없습니다"
+    user_id = _clean(override.get("user_id"))
+    if not user_id:
+        for item in _clean(env.get(f"{prefix}_ALLOWED_USERS")).split(","):
+            item = item.strip()
+            # Discord는 이름으로 적은 항목을 어댑터가 숫자 id로 바꿔 쓴다. origin에는 숫자 id만 쓴다
+            if item and item != "*" and (platform != "discord" or item.isdigit()):
+                user_id = item
+                break
+    if not user_id:
+        return None, f"{prefix}_ALLOWED_USERS(또는 notify_origin.user_id)에서 사용자 id를 못 구했습니다"
+    origin: dict[str, Any] = {"platform": platform, "chat_id": chat_id, "user_id": user_id}
+    if thread_id:
+        origin["thread_id"] = thread_id
+        if platform == "discord":  # Discord 스레드는 그 자체가 채널이다
+            origin.update(parent_chat_id=chat_id, chat_id=thread_id, chat_type="thread")
+    # chat_type: 설정 > 스레드 > group. Discord 홈 채널은 서버 채널(group)이다. DM이면 notify_origin.chat_type: dm.
+    # 모르는 값을 추측해 시도하지 않는다(틀린 chat_type은 별도 세션 key가 된다: gateway/session.py build_session_key)
+    chat_type = _clean(override.get("chat_type"))
+    if chat_type:
+        origin["chat_type"] = chat_type
+    origin.setdefault("chat_type", "group")
+    return origin, ""
+
+
+def _same_chat(session_key: str, origin: dict | None) -> bool:
+    """시작한 세션이 이미 알림 chat 안인지(session key의 `:` 칸에 chat id가 있는지)."""
+    if not session_key or origin is None:
+        return False
+    return str(origin.get("chat_id")) in session_key.split(":")
+
+
+def _notify_run_done(entry: dict, run: dict, home: Path | None = None) -> bool:
+    """알린다. 다시 시도할 필요가 없으면 True(받아들여졌거나, 알릴 곳이 없거나), 보냈는데 모두 거절됐으면 False."""
+    entry = entry or {}
+    run_id = str(run.get("id") or entry.get("run_id") or "")
     ctx = _PLUGIN.get("ctx")
     if ctx is None or not hasattr(ctx, "inject_message"):
-        return
+        return True
     task = entry.get("task") or run.get("task") or "실행"
     message = (
         f"[jobvault] 실행 {task} 끝남: {_summarize_run(run)}. "
         "jobvault_overview로 결과를 확인하고 은우에게 보고해."
     )
+    cfg = _load_config(home)
+    origin = None
+    if _flag(_plugin_settings(cfg).get("run_notify"), True):
+        origin, why = _resolve_origin(cfg, home)
+        if origin is None:
+            logger.warning("jobvault: 실행 %s 끝남. 홈 채널로 알리지 못합니다: %s", run_id, why)
+    key = str(entry.get("session_key") or "")
+    outcomes: list[bool] = []
+    if origin is not None:
+        outcomes.append(_inject_origin(ctx, message, origin, run_id))
+    if key and not _same_chat(key, origin):
+        outcomes.append(_inject_session(ctx, message, key, run_id))
+    if not outcomes:
+        logger.info("jobvault: 실행 %s 끝남. 알릴 곳이 없어 다음 턴 훅에 맡깁니다", run_id)
+        return True
+    return any(outcomes)
+
+
+def _inject_origin(ctx: Any, message: str, origin: dict, run_id: str) -> bool:
     try:
-        accepted = ctx.inject_message(message, session_key=key)
+        accepted = bool(ctx.inject_message(message, origin=origin))
+    except Exception as exc:
+        logger.warning("jobvault: 실행 끝남 알림을 홈 채널로 보내지 못했습니다: %s", exc)
+        return False
+    logger.info(
+        "jobvault: 실행 끝남 알림 run_id=%s origin=%s/%s accepted=%s", run_id, origin["platform"], origin["chat_type"], accepted
+    )
+    if not accepted:
+        logger.warning(
+            "jobvault: 홈 채널 알림이 거절됐습니다. plugins.entries.jobvault.allow_gateway_injection: true, "
+            "홈 채널에 사람 메시지가 한 번은 들어와 있을 것, 허용 사용자 id, chat_type(기본 group, DM이면 "
+            "notify_origin.chat_type: dm)을 확인하세요. 알림은 다음 턴 훅에 맡깁니다"
+        )
+    return accepted
+
+
+def _inject_session(ctx: Any, message: str, key: str, run_id: str) -> bool:
+    try:
+        accepted = bool(ctx.inject_message(message, session_key=key))
     except Exception as exc:
         logger.warning("jobvault: 실행 끝남 알림을 보내지 못했습니다: %s", exc)
-        return
-    logger.info(
-        "jobvault: 실행 끝남 알림 run_id=%s session_key=%s… accepted=%s", entry["run_id"], key[:8], bool(accepted)
-    )
+        return False
+    logger.info("jobvault: 실행 끝남 알림 run_id=%s session_key=%s… accepted=%s", run_id, key[:8], accepted)
     if not accepted:
         logger.warning(
             "jobvault: inject_message가 거절됐습니다(plugins.entries.jobvault.allow_gateway_injection: true 필요, "
             "또는 세션을 찾지 못함). 알림은 다음 턴 훅에 맡깁니다"
         )
+    return accepted
 
 
-def _watch_loop(stop: threading.Event, interval: float, base: Path | None) -> None:
+# ---- 감시 스레드
+
+
+def _watch_loop(stop: threading.Event, interval: float, base: Path | None, home: Path | None) -> None:
     while not stop.is_set():
         try:
-            if _watch_poll_once(base=base) == 0:
-                return
+            _watch_poll_once(base=base, home=home)
         except Exception as exc:
             logger.warning("jobvault 실행 감시 오류: %s", exc)
         stop.wait(interval)
 
 
 def _live_watchers() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name == WATCH_THREAD_NAME and t.is_alive()]
+    """돌고 있고 멈추라는 신호를 안 받은 감시 스레드."""
+    alive = []
+    for thread in threading.enumerate():
+        if thread.name != WATCH_THREAD_NAME or not thread.is_alive():
+            continue
+        stop = getattr(thread, "jobvault_stop", None)
+        if stop is not None and stop.is_set():
+            continue
+        alive.append(thread)
+    return alive
 
 
 def _stop_watchers() -> None:
     """이전 로드(재로드)의 감시 스레드를 멈춘다. 모듈이 갈아 끼워져도 스레드 이름으로 찾는다."""
-    for thread in _live_watchers():
-        stop = getattr(thread, "jobvault_stop", None)
-        if stop is not None:
-            stop.set()
+    for thread in threading.enumerate():
+        if thread.name == WATCH_THREAD_NAME and thread.is_alive():
+            stop = getattr(thread, "jobvault_stop", None)
+            if stop is not None:
+                stop.set()
+
+
+def _autostart_watcher() -> None:
+    """register·훅·도구가 부른다. 스레드가 죽었거나 register 때 데이터 폴더를 못 풀었으면 여기서 다시 띄운다."""
+    if AUTOSTART_WATCHER:
+        _ensure_watcher()
 
 
 def _ensure_watcher(interval: float | None = None) -> bool:
-    """감시할 실행이 있고 스레드가 없으면 하나 띄운다. 띄웠으면 True.
-    호출자는 훅·도구처럼 에이전트 범위가 잡힌 곳이어야 한다. 여기서 데이터 폴더를 풀어 스레드에 넘긴다."""
+    """감시 스레드가 없으면 하나 띄운다. 띄웠으면 True.
+    호출자는 register·훅·도구처럼 에이전트 범위가 잡힌 곳이어야 한다. 여기서 데이터 폴더와 프로필 홈을 풀어 스레드에 넘긴다."""
     with _FILE_LOCK:
+        if _live_watchers() or _PLUGIN.get("ctx") is None:
+            return False
         try:
             base = _data_dir()
         except Exception as exc:
             logger.debug("jobvault: 데이터 폴더를 못 풀어 감시를 띄우지 않습니다: %s", exc)
             return False
-        if _live_watchers() or not _watch_load(base):
-            return False
         stop = threading.Event()
         thread = threading.Thread(
-            target=_watch_loop, args=(stop, WATCH_INTERVAL if interval is None else interval, base),
+            target=_watch_loop, args=(stop, WATCH_INTERVAL if interval is None else interval, base, _hermes_home()),
             name=WATCH_THREAD_NAME, daemon=True,
         )
         thread.jobvault_stop = stop  # type: ignore[attr-defined]
@@ -339,3 +621,6 @@ def register(ctx) -> None:
     register_skill = getattr(ctx, "register_skill", None)
     if register_skill is not None and skill.is_file():
         register_skill("jobvault", skill)
+    # register는 프로필 범위(`_plugin_home_scope`) 안에서 불린다(hermes_cli/plugins_loader.py `_load_plugin`).
+    # 데이터 폴더와 프로필 홈은 여기서 풀어 스레드에 넘긴다
+    _autostart_watcher()
