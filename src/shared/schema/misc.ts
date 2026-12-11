@@ -43,7 +43,7 @@ export const run = z.strictObject({
   id: runId,
   mode: z.enum(['button', 'interactive']),
   agent: z.enum(['claude-code', 'codex', 'other', 'model']),
-  task: z.enum(['find-jobs', 'update-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
+  task: z.enum(['find-jobs', 'update-jobs', 'rescore-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
   skills: z.array(skillName),
   status: z.enum(runStatus),
   startedAt: isoDateTime,

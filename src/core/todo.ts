@@ -19,7 +19,7 @@ export type Task = 'find-jobs' | 'update-jobs'
 
 // 한 실행에서 하는 양. 실제 속도와 사용량을 보고 바꾼다
 // 공고 찾기의 공고 수 상한은 data/settings.json search.limitPerRun(기본 30)이 정한다
-export const LIMITS = { companiesPerSource: 15, commute: 30, reread: 20, refreshJobs: 80, fitForResearch: FIT_LOW }
+export const LIMITS = { companiesPerSource: 15, commute: 30, reread: 20, refreshJobs: 80, fitForResearch: FIT_LOW, rescore: 40 }
 const DAY = 24 * 60 * 60 * 1000
 
 export type CompanyTodo = { id: string; name: string; skill: string; reason: 'missing' | 'stale' | 'retry' }

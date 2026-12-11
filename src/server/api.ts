@@ -100,6 +100,7 @@ const agentRun = z.object({
   target: z.string().max(500).nullable().optional(),
   note: z.string().nullable().optional().transform((v) => (typeof v === 'string' ? v.slice(0, 8000) : null)),
   skipLogin: z.array(skillName).max(100).optional(),
+  ids: z.array(jobId).max(500).optional(), // rescore-jobs 의 고른 공고. 없으면 낡은 공고 전부
 })
 const runIdParam = z.string().regex(/^RUN-\d{8}-\d{6}(-\d+)?$/, '실행 id 형식이 아닙니다')
 const todoQuery = z.object({
@@ -423,7 +424,7 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
         return c.json({ ok: true, ...r })
       }
       const b = parsed(agentRun, raw, '실행')
-      const r = startAgentRun({ root, repoRoot, agent: b.agent, task: b.task, skills: b.skills, target: b.target ?? null, note: b.note, skipLogin: b.skipLogin ?? [] })
+      const r = startAgentRun({ root, repoRoot, agent: b.agent, task: b.task, skills: b.skills, target: b.target ?? null, note: b.note, skipLogin: b.skipLogin ?? [], ids: b.ids })
       return c.json({ ok: true, ...r })
     } catch (e) {
       if (e instanceof RunError) return c.json({ ok: false, code: e.code, message: e.message }, 409)

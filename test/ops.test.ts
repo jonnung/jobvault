@@ -328,3 +328,39 @@ describe('기본 이력서', () => {
     expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(true)
   })
 })
+
+describe('적합도 scoredAt은 서버가 찍는다', () => {
+  const oldFit = { score: 70, reasons: ['예전에 매김'], gaps: [], scoredAt: '2020-01-01T00:00:00+09:00' }
+
+  it('새 공고에 들어온 scoredAt은 무시하고 지금 시각으로 찍는다', () => {
+    const before = Date.now()
+    const id = ops.addJob(root, { ...wanted(9), fit: oldFit }, by).id
+    const fit = read(`jobs/${id}.json`).fit
+    expect(fit.score).toBe(70)
+    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
+    expect(fit.scoredAt).not.toBe(oldFit.scoredAt)
+  })
+
+  it('scoredAt을 빼고 보내도 저장된다(서버가 찍는다)', () => {
+    const id = ops.addJob(root, wanted(11), by).id
+    ops.setJob(root, id, { fit: { score: 70, reasons: ['근거'], gaps: [] } }, by)
+    const fit = read(`jobs/${id}.json`).fit
+    expect(fit.score).toBe(70)
+    expect(typeof fit.scoredAt).toBe('string')
+  })
+
+  it('fit을 다시 저장하면 같은 점수라도 지금 시각으로 찍는다(보내온 scoredAt은 무시한다)', () => {
+    const id = ops.addJob(root, wanted(10), by).id
+    const path = `jobs/${id}.json`
+    const job = read(path)
+    writeFileSync(join(root, path), JSON.stringify({ ...job, fit: oldFit }, null, 2) + '\n')
+
+    // 화면이 공고 전체를 다시 보내거나 같은 점수로 다시 매겨도, 저장한 시각이 곧 「지금 매긴 것」이다
+    const before = Date.now()
+    ops.setJob(root, id, { fit: { ...oldFit, scoredAt: '2000-01-01T00:00:00+09:00' } }, by)
+    const fit = read(path).fit
+    expect(fit.score).toBe(70)
+    expect(fit.scoredAt).not.toBe(oldFit.scoredAt)
+    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
+  })
+})

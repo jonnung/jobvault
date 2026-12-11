@@ -9,6 +9,7 @@ import * as ops from '../core/ops.ts'
 import { filterSeen, addSeen } from '../core/seen.ts'
 import { currentPrefsKey } from '../core/prefsKey.ts'
 import { computeTodo } from '../core/todo.ts'
+import { rescoreTargets } from '../core/rescore.ts'
 
 const HELP = `jv: jobvault 데이터 도구
 
@@ -37,8 +38,9 @@ const HELP = `jv: jobvault 데이터 도구
   jv profile patch <me|career|preferences|settings> [--file <json>]
                                        준 필드만 바꾼다(맨 위 필드 단위)
   jv source query <스킬> [--file <json>] 공고 소스의 검색 인자(목록 스크립트 인자 배열)를 지금 찾는 조건과 함께 저장한다
-  jv todo <find-jobs|update-jobs> [--run <RUN-id>]
+  jv todo <find-jobs|update-jobs|rescore-jobs> [--run <RUN-id>] [--ids <J-id,…>]
                                        남은 에이전트 일: 검색 인자 정하기, 판단할 대기열 공고, 다시 읽을 공고, 조사할 회사(소스별), 출퇴근
+                                       rescore-jobs: 다시 매길 공고 ids(합계 up to limit, left: 나머지). --ids 로 고른 공고만 볼 수 있다
   jv seen filter [--file <json>]       목록(표준 입력)에서 이미 본 공고를 걸러 {fresh, known, counts}를 낸다
                                        이미 본 공고: jobvault에 있는 것, 같은 찾는 조건에서 30일 안에 보고 뺀 것
   jv seen add [--file <json>]          보고 뺀 공고를 남긴다. [{url, skill, title, reason: mismatch|closed, note}]
@@ -47,7 +49,7 @@ const HELP = `jv: jobvault 데이터 도구
   데이터 폴더는 JOBVAULT_DATA 환경 변수로 바꿀 수 있다(기본: ./data)
 `
 
-const STRING_OPT_NAMES = ['file', 'by', 'task', 'agent', 'mode', 'skills', 'skill', 'status', 'added', 'updated', 'note', 'name', 'url', 'company', 'checked', 'phase', 'run', 'suggest'] as const
+const STRING_OPT_NAMES = ['file', 'by', 'task', 'agent', 'mode', 'skills', 'skill', 'status', 'added', 'updated', 'note', 'name', 'url', 'company', 'checked', 'phase', 'run', 'suggest', 'ids'] as const
 type StringOpt = (typeof STRING_OPT_NAMES)[number]
 const STRING_OPTIONS = Object.fromEntries(STRING_OPT_NAMES.map((k) => [k, { type: 'string' as const }])) as Record<StringOpt, { type: 'string' }>
 
@@ -289,10 +291,15 @@ function main() {
         break
       }
       case 'todo': {
-        // jv todo <find-jobs|update-jobs> [--run RUN-…]  남은 에이전트 일
+        // jv todo <find-jobs|update-jobs|rescore-jobs> [--run RUN-…] [--ids J-0001,J-0002]  남은 에이전트 일
         const task = sub
-        if (task !== 'find-jobs' && task !== 'update-jobs') fail('jv todo find-jobs 또는 jv todo update-jobs')
         const { values } = opts(rest)
+        if (task === 'rescore-jobs') {
+          const ids = values.ids ? values.ids.split(',').map((x) => x.trim()).filter(Boolean) : null
+          out(rescoreTargets(root, ids))
+          return
+        }
+        if (task !== 'find-jobs' && task !== 'update-jobs') fail('jv todo find-jobs, jv todo update-jobs 또는 jv todo rescore-jobs')
         out(computeTodo(root, process.cwd(), task as 'find-jobs', { runId: values.run ?? null }))
         return
       }

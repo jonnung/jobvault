@@ -44,6 +44,13 @@ function touch<T extends { updatedAt: string; updatedBy: string }>(value: T, by:
   return { ...value, updatedAt: nowIso(), updatedBy: by }
 }
 
+// fit의 scoredAt은 서버가 찍는다(에이전트가 준 값은 무시한다). fit을 저장할 때마다 지금 시각으로 덮는다.
+// 점수가 같아도 다시 매긴 것이므로 시각은 새로 찍어야 한다(그래야 다시 매기기 뒤에 「낡음」이 사라진다)
+function restampFit<T extends { fit: s.Job['fit'] }>(next: T, t: string): T {
+  const f = next.fit
+  return f ? { ...next, fit: { ...f, scoredAt: t } } : next
+}
+
 // 패치는 맨 위 필드 단위로 덮는다. 메타와 id는 바꿀 수 없다
 const LOCKED = new Set(['schemaVersion', 'createdAt', 'updatedAt', 'updatedBy', 'id'])
 function applyPatch<T extends object>(current: T, patch: Record<string, unknown>): T {
@@ -197,7 +204,7 @@ function addJobInner(root: string, input: unknown, by: string): AddJobResult {
     const similar = sameCompany.filter((j) => similarTitles(j.title, inp.title, companyName)).map((j) => j.id)
     const id = `J-${pad4(nextNumber(root, 'jobs', /^J-(\d{4,})\.json$/))}`
     const { companyName: _n, source: _s, ...fields } = inp
-    const fresh = {
+    const fresh = restampFit({
       ...stamp(by),
       id,
       ...fields,
@@ -208,7 +215,7 @@ function addJobInner(root: string, input: unknown, by: string): AddJobResult {
       mergedInto: null,
       viewedAt: null,
       change: null,
-    }
+    }, t)
     writeJsonAtomic(abs(root, `jobs/${id}.json`), validate(s.job, fresh, '공고'))
     return similar.length > 0
       ? { action: 'created-possible-duplicate' as const, id, duplicates: similar }
@@ -229,7 +236,7 @@ export function setJob(root: string, id: string, patch: unknown, by: string): vo
     const path = abs(root, `jobs/${validate(s.jobId, id, '공고 id')}.json`)
     if (!existsSync(path)) throw new ValidationError('공고', [{ path: 'id', message: `공고 ${id}가 없습니다` }])
     const current = validate(s.job, readJson(path), `jobs/${id}.json`)
-    const next = validate(s.job, touch(applyPatch(current, p), by), '공고')
+    const next = validate(s.job, touch(restampFit(applyPatch(current, p), nowIso()), by), '공고')
     if (next.mergedInto !== null && next.mergedInto !== current.mergedInto) assertMergeTarget(root, id, next.mergedInto)
     writeJsonAtomic(path, next)
   })

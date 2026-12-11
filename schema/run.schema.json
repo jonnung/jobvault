@@ -45,6 +45,7 @@
       "enum": [
         "find-jobs",
         "update-jobs",
+        "rescore-jobs",
         "research-company",
         "import-resume",
         "commute",

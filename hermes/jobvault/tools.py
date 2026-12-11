@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import urllib.parse
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Callable
 
 from .client import JobvaultClient, JobvaultError, JobvaultUnavailable
@@ -21,6 +21,7 @@ STAGES = ("preparing", "applied", "screening", "assignment", "interview", "offer
 RUN_TASKS = (
     "find-jobs",
     "update-jobs",
+    "rescore-jobs",
     "research-company",
     "import-resume",
     "commute",
@@ -69,6 +70,34 @@ def _deadline(job: dict) -> tuple[str | None, bool]:
     deadline = _dict(job.get("deadline"))
     value = deadline.get("date")
     return (value if isinstance(value, str) else None, bool(deadline.get("rolling")))
+
+
+def _at(value: Any) -> datetime | None:
+    """ISO 시각. 'Z'와 '+09:00'이 섞여 있어도 읽는다."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _basis_at(singles: dict) -> datetime | None:
+    """이력 기준 시각. me, career, preferences 의 updatedAt 중 가장 늦은 것. 없으면 None."""
+    latest: datetime | None = None
+    for name in ("me", "career", "preferences"):
+        at = _at(_dict(singles.get(name)).get("updatedAt"))
+        if at is not None and (latest is None or at > latest):
+            latest = at
+    return latest
+
+
+def _fit_is_stale(job: dict, basis: datetime | None) -> bool:
+    """적합도가 지금 이력(basis)보다 먼저 매겨졌으면 True. 적합도가 없으면 낡은 것이 아니다."""
+    if basis is None:
+        return False
+    scored = _at(_dict(job.get("fit")).get("scoredAt"))
+    return scored is not None and scored < basis
 
 
 def _experience_text(experience: dict) -> str:
@@ -187,6 +216,8 @@ def overview(state: dict, today: date | None = None, top: int = 10) -> dict:
 
     recent_runs = [r for r in runs if r.get("status") != "running"]
     recent_runs.sort(key=lambda r: str(r.get("finishedAt") or r.get("updatedAt") or ""), reverse=True)
+    basis = _basis_at(_dict(state.get("singles")))
+    stale_fits = sum(1 for job in jobs if job_open(job) and _fit_is_stale(job, basis))
 
     return {
         "ok": True,
@@ -195,6 +226,7 @@ def overview(state: dict, today: date | None = None, top: int = 10) -> dict:
             "open": sum(1 for j in jobs if job_open(j)),
             "triage": triage_counts,
         },
+        "stale_fits": stale_fits,
         "top": [_job_brief(state, job) for job in ranked[:top]],
         "due": due,
         "applications": {
@@ -519,7 +551,7 @@ def _start_run(args: dict, client: JobvaultClient) -> dict:
     agent = _text(settings.get("defaultAgent")).strip() or "claude-code"
 
     body: dict[str, Any] = {"task": task, "agent": agent}
-    if task in ("find-jobs", "update-jobs"):
+    if task in ("find-jobs", "update-jobs", "rescore-jobs"):
         ids = args.get("ids")
         if isinstance(ids, list) and ids:
             body["ids"] = [str(x) for x in ids]
@@ -785,8 +817,8 @@ SCHEMAS: dict[str, dict] = {
     ),
     "jobvault_start_run": _schema(
         "jobvault_start_run",
-        "jobvault 조사 실행을 시작한다. 새 공고 찾기, 공고 업데이트, 회사 조사, 이력서 읽기, "
-        "출퇴근 재기, 지원 소식 반영, 지원 준비 메모. 조사는 jobvault가 자기 스킬로 하고, "
+        "jobvault 조사 실행을 시작한다. 새 공고 찾기, 공고 업데이트, 적합도 다시 매기기(rescore-jobs), "
+        "회사 조사, 이력서 읽기, 출퇴근 재기, 지원 소식 반영, 지원 준비 메모. 조사는 jobvault가 자기 스킬로 하고, "
         "끝나면 결과를 해석해 보고한다. " + WRITE_NOTE,
         {
             "task": {
@@ -797,7 +829,7 @@ SCHEMAS: dict[str, dict] = {
             "ids": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "find-jobs·update-jobs에서 다룰 공고 id(생략하면 jobvault가 고른다)",
+                "description": "find-jobs·update-jobs·rescore-jobs에서 다룰 공고 id(생략하면 jobvault가 고른다)",
             },
             "skills": {
                 "type": "array",
