@@ -7,6 +7,8 @@ import { Badge, Fit, Section, Empty } from '../components/ui.tsx'
 import { href } from '../lib/router.ts'
 import { useRunAgent } from '../components/Run.tsx'
 import { ResumeNotice } from '../components/ResumeNotice.tsx'
+import { FitNotice } from '../components/FitNotice.tsx'
+import { basisAt, fitIsStale } from '../lib/freshness.ts'
 import { placeLine } from '../lib/access.ts'
 import { daysUntil, longToday, monthDay, relative, relativeIso, todayIso } from '../lib/format.ts'
 import { actorLabel, collectionLabel, josa, stageLabel, stageTone, triageLabel } from '../lib/labels.ts'
@@ -30,6 +32,7 @@ export function Today({ state, changes }: { state: VaultState; changes: Change[]
   const unseen = jobs.filter((j) => jobFlags(j).isNew).length
   const interested = jobs.filter((j) => j.triage === 'interested')
   const active = apps.filter((a) => a.stage !== 'preparing' && a.stage !== 'closed')
+  const basis = basisAt(state)
 
   const todos: Todo[] = [
     ...apps.filter((a) => a.next?.due && a.stage !== 'closed').map((a) => ({
@@ -123,6 +126,7 @@ export function Today({ state, changes }: { state: VaultState; changes: Change[]
       </div>
 
       <ResumeNotice state={state} />
+      <FitNotice state={state} />
 
       {urgent ? applySection : null}
 
@@ -164,7 +168,7 @@ export function Today({ state, changes }: { state: VaultState; changes: Change[]
                         <tr key={j.id} className={`app-row${j.triage !== 'new' ? ' app-row--done' : ''}`} onClick={() => { window.location.hash = href('jobs', j.id) }}>
                           <td><a className="app-link" href={href('jobs', j.id)}><span className="ui-table__primary">{j.title} <JobFlags job={j} /></span><span className="ui-table__sub">{[coName(j.companyId), placeLine(j.location.text, state.companies[j.companyId])].filter(Boolean).join(', ')}</span></a></td>
                           <td className="app-hide-narrow"><span className="app-chips">{j.sources.map((s) => <SourceTag key={s.url} site={s.site} />)}</span></td>
-                          <td><Fit score={j.fit?.score} /></td>
+                          <td><Fit score={j.fit?.score} stale={fitIsStale(j, basis)} /></td>
                           <td className="app-rowact-cell">
                             <span className="app-pickcell">
                               {j.triage !== 'new' ? <Badge tone={j.triage === 'interested' ? 'info' : 'neutral'}>{triageLabel[j.triage]}</Badge> : null}

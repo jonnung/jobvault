@@ -12,6 +12,7 @@ import { useRunAgent } from '../../components/Run.tsx'
 import { useSkills } from '../../components/skills/useSkills.ts'
 import { Commute } from '../../components/CommuteLazy.tsx'
 import { stationAccess, routeText } from '../../lib/access.ts'
+import { basisAt, fitIsStale } from '../../lib/freshness.ts'
 import { VerdictBadge } from './VerdictBadge.tsx'
 
 const RESEARCH_STATUS = { ok: ['success', '조사함'], 'not-found': ['neutral', '찾지 못함'], 'login-required': ['warning', '로그인 필요'], failed: ['danger', '실패'] } as const
@@ -23,6 +24,7 @@ export function CompanyDrawer({ c, state, onClose, level }: { c: Company; state:
   const jobs = Object.values(state.jobs).filter((j) => j.companyId === c.id && j.mergedInto === null)
   const v = c.verdicts
   const research = Object.entries(c.research)
+  const basis = basisAt(state)
   const skillLabel = (name: string) => skills?.find((s) => s.name === name)?.label ?? name.replace(/^company-/, '')
   const limit = state.singles.preferences?.commute.maxMinutes ?? null
   const tone = (x: Company['verdicts']['growth']['value']) => (x === 'good' ? 'good' : x === 'weak' ? 'bad' : 'none') as 'good' | 'bad' | 'none'
@@ -69,7 +71,7 @@ export function CompanyDrawer({ c, state, onClose, level }: { c: Company; state:
                   <PeekLink className="app-djobs__row" item={{ kind: 'job', id: j.id }} href={href('jobs', j.id)}>
                     <span className="app-djobs__title">{j.title} <JobFlags job={j} /></span>
                     <span className="app-djobs__due">{j.deadline.date ? `${monthDay(j.deadline.date)} 마감` : j.deadline.rolling ? '상시' : ''}</span>
-                    <Fit score={j.fit?.score} />
+                    <Fit score={j.fit?.score} stale={fitIsStale(j, basis)} />
                   </PeekLink>
                 </li>
               ))}

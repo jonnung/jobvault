@@ -1,5 +1,5 @@
 // 공고: 거르기와 정렬이 있는 표와, 줄을 누르면 오른쪽에 열리는 상세 서랍
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { jobFlags } from '../components/JobFlags.tsx'
 import { usePeek } from '../components/Drawer.tsx'
@@ -12,6 +12,9 @@ import { triageLabel } from '../lib/labels.ts'
 import { appsByJob } from '../lib/apply.ts'
 import { isLowFit, neighborId, passesFilter, staleJobs, suggestAvoid, type TriageFilter } from '../lib/triage.ts'
 import { AvoidSuggestions, StaleBanner, useTriage } from '../components/JobTriage.tsx'
+import { FitNotice } from '../components/FitNotice.tsx'
+import { basisAt } from '../lib/freshness.ts'
+import { useRunAgent } from '../components/Run.tsx'
 import { JobList } from './jobs/JobList.tsx'
 import { JobDrawer } from './jobs/JobDrawer.tsx'
 import { DuplicateAlert } from './jobs/DuplicateAlert.tsx'
@@ -62,6 +65,13 @@ export function Jobs({ state, selectedId, fresh }: { state: VaultState; selected
   const [showLow, setShowLow] = useState(false)
   const shown = useMemo(() => (showLow ? [...main, ...low] : main), [main, low, showLow])
 
+  // 적합도 다시 매기기: 고른 공고는 거르기·정렬이 바뀌어도 유지한다
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const pickedIds = useMemo(() => [...picked].filter((id) => state.jobs[id] && state.jobs[id]!.mergedInto === null), [picked, state.jobs])
+  const togglePicked = useCallback((id: string, checked: boolean) => setPicked((s) => { const n = new Set(s); if (checked) n.add(id); else n.delete(id); return n }), [])
+  const checkAll = useCallback((ids: string[], checked: boolean) => setPicked((s) => { const n = new Set(s); for (const id of ids) { if (checked) n.add(id); else n.delete(id) } return n }), [])
+
+  const run = useRunAgent()
   const selected = selectedId ? state.jobs[selectedId] : undefined
   const duplicates = all.filter((j) => j.possibleDuplicateOf.length > 0)
 
@@ -98,6 +108,7 @@ export function Jobs({ state, selectedId, fresh }: { state: VaultState; selected
     setDismissed(next)
   }
   // 묶음으로 바꾸는 요청이 없어 공고마다 동시에 보낸다
+  const basis = basisAt(state)
   const moveStale = () => void save.run(() => Promise.all(stale.map((j) => api.patchJob(j.id, { triage: 'later' }))), `${stale.length}건을 보류로 옮겼습니다`)
 
   if (all.length === 0) {
@@ -138,13 +149,18 @@ export function Jobs({ state, selectedId, fresh }: { state: VaultState; selected
             ))}
             <SaveStatus state={triage.save.state} />
             <SaveStatus state={save.state} />
+            {pickedIds.length > 0 ? (
+              <>
+                <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" onClick={() => { void run({ task: 'rescore-jobs', ids: pickedIds }); setPicked(new Set()) }}>적합도 다시 매기기({pickedIds.length})</button>
+                <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => setPicked(new Set())}>선택 해제</button>
+              </>
+            ) : null}
           </div>
-
           <StaleBanner count={stale.length} onMove={moveStale} />
+          <FitNotice state={state} />
           <AvoidSuggestions stack={suggestion.stack} custom={suggestion.custom} onAdd={addAvoid} onDismiss={dismiss} />
           {duplicates.length > 0 ? <DuplicateAlert pairs={duplicates.flatMap((d) => d.possibleDuplicateOf.filter((x) => state.jobs[x]).map((x) => [d, state.jobs[x]!] as const))} coName={coName} /> : null}
-
-          <JobList main={main} low={low} showLow={showLow} onToggleLow={() => setShowLow(!showLow)} companies={state.companies} appByJob={appByJob} selectedId={selectedId} fresh={fresh} onPick={triage.pick} />
+          <JobList main={main} low={low} showLow={showLow} onToggleLow={() => setShowLow(!showLow)} companies={state.companies} appByJob={appByJob} selectedId={selectedId} fresh={fresh} onPick={triage.pick} basis={basis} checked={picked} onCheck={togglePicked} onCheckAll={checkAll} />
         </div>
       </div>
       {selected ? <JobDrawer job={selected} state={state} onClose={() => { window.location.hash = href('jobs') }} triage={triage} /> : null}

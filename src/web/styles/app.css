@@ -80,6 +80,11 @@
   .app-fit--mid { color: var(--text); }
   .app-fit--low { color: var(--text-3); }
   .app-fit--low .app-fit__bar > span { background: var(--text-3); }
+  /* 낡은 적합도: 이력이 바뀌기 전에 매긴 점수 */
+  .app-fit__stale { font: 500 11px/16px var(--font-sans); color: var(--warning-text); }
+  /* 적합도 다시 매기기용 체크 열 */
+  .app-check-cell { width: 32px; }
+  .app-check-cell input { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
 
   /* 공고 표의 새 행 */
   /* 방금 바뀐 줄의 강조. 8초(store.ts의 FRESH_MS)가 지나면 CSS가 스스로 푼다 */

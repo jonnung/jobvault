@@ -11,6 +11,7 @@ import { daysUntil, monthDay, monthDayTime, todayIso } from '../lib/format.ts'
 import { outcomeLabel, outcomeTone, stageLabel, stageTone } from '../lib/labels.ts'
 import { useSave, SaveStatus, Select, TextInput, TextArea, LinesInput } from '../components/forms.tsx'
 import { useRunAgent } from '../components/Run.tsx'
+import { basisAt, prepIsStale } from '../lib/freshness.ts'
 
 type Stage = Application['stage']
 const STAGES = Object.entries(stageLabel) as [Stage, string][]
@@ -67,7 +68,7 @@ function Detail({ app, state }: { app: Application; state: VaultState }) {
       <div className="app-cols">
         <div className="app-cols__main">
           <TellBox app={app} />
-          <Prep app={app} />
+          <Prep app={app} state={state} />
           {app.next ? <NextUp next={app.next} /> : null}
           <Documents app={app} state={state} />
           {app.stage === 'closed' ? <Retro app={app} /> : null}
@@ -126,7 +127,8 @@ function TellBox({ app }: { app: Application }) {
 }
 
 // 지원 준비: 에이전트가 공고 요건과 내 이력을 맞춰 만든 메모. 만들기와 다시 만들기는 실행 확인 창을 거친다
-function Prep({ app }: { app: Application }) {
+function Prep({ app, state }: { app: Application; state: VaultState }) {
+  const basis = basisAt(state)
   const run = useRunAgent()
   const p = app.prep
   const make = () => run({ task: 'prep-application', target: app.id })
@@ -148,6 +150,7 @@ function Prep({ app }: { app: Application }) {
             </div>
           ))}
           <span className="app-saved">{monthDayTime(p.at)}에 만듦</span>
+          {prepIsStale(app, basis) ? <span className="app-muted">지원 준비를 만든 뒤 이력이 바뀌었습니다. 「다시 만들기」로 갱신할 수 있습니다.</span> : null}
         </div>
       )}
     </Section>
