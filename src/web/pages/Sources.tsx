@@ -99,8 +99,8 @@ function AutoRun({ state }: { state: VaultState }) {
           onChange={(e) => { if (/^\d{2}:\d{2}$/.test(e.target.value)) put({ schedule: { ...schedule, time: e.target.value } }) }} />
       </label>
       <span className="app-searchopts__limit">
-        <span>끝나면 알림</span>
-        <Switch label="조사가 끝나면 알림" checked={notify} onChange={(v) => put({ notify: v })} />
+        <span>끝나면 macOS 알림</span>
+        <Switch label="조사가 끝나면 macOS 알림 보내기" checked={notify} onChange={(v) => put({ notify: v })} />
       </span>
       <span className="app-saved">구직관리가 켜져 있을 때만 돕니다</span>
       <SaveStatus state={save.state} />
