@@ -31,3 +31,14 @@ export function isPrepStale(prep: { at: string } | null, basisAt: string | null)
   if (Number.isNaN(at.getTime()) || Number.isNaN(basis.getTime())) return false
   return at < basis
 }
+
+// 기본 이력서가 이력(career)보다 나중이거나 이력이 없으면 true. 기본 판의 updatedAt이 바뀌면 다시 채울지 물어보게 한다.
+// 시각은 Date로 비교한다(오프셋이 섞여 있어도 된다)
+export function isHistoryStale(resume: { updatedAt: string } | null, career: { updatedAt: string } | null): boolean {
+  if (!resume) return false
+  if (!career) return true
+  const r = new Date(resume.updatedAt)
+  const c = new Date(career.updatedAt)
+  if (Number.isNaN(r.getTime()) || Number.isNaN(c.getTime())) return false
+  return r > c
+}

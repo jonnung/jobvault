@@ -6,6 +6,7 @@ import type { VaultState, Change } from '../lib/types.ts'
 import { Badge, Fit, Section, Empty } from '../components/ui.tsx'
 import { href } from '../lib/router.ts'
 import { useRunAgent } from '../components/Run.tsx'
+import { ResumeNotice } from '../components/ResumeNotice.tsx'
 import { placeLine } from '../lib/access.ts'
 import { daysUntil, longToday, monthDay, relative, relativeIso, todayIso } from '../lib/format.ts'
 import { actorLabel, collectionLabel, josa, stageLabel, stageTone, triageLabel } from '../lib/labels.ts'
@@ -120,6 +121,8 @@ export function Today({ state, changes }: { state: VaultState; changes: Change[]
           </p>
         </div>
       </div>
+
+      <ResumeNotice state={state} />
 
       {urgent ? applySection : null}
 
