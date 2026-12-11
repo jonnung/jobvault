@@ -33,7 +33,8 @@ def _load_real_package():
 class FakeCtx:
     """Hermes PluginContext 중 이 플러그인이 쓰는 부분만."""
 
-    def __init__(self, accept_injection: bool = True):
+    def __init__(self, accept_injection: bool = True, profile_name: str = "chase"):
+        self.profile_name = profile_name
         self.tools: dict[str, dict] = {}
         self.hooks: dict[str, list] = {}
         self.skills: dict[str, Path] = {}
@@ -101,6 +102,28 @@ def test_register_survives_ctx_without_skill_support(plugin):
     bare = Bare()
     plugin.register(bare)
     assert len(bare.tools) == 9
+
+
+def test_other_profiles_get_nothing_and_keep_chase_ctx(plugin, ctx):
+    pm = FakeCtx(profile_name="pm")
+    plugin.register(pm)
+    assert pm.tools == {} and pm.hooks == {} and pm.skills == {}
+    assert plugin._PLUGIN["ctx"] is ctx  # 체이스의 inject_message 대상이 그대로다
+
+
+def test_agent_profile_can_be_renamed(plugin, monkeypatch):
+    monkeypatch.setenv("JOBVAULT_AGENT_PROFILE", "scout")
+    scout, chase = FakeCtx(profile_name="scout"), FakeCtx(profile_name="chase")
+    plugin.register(scout)
+    plugin.register(chase)
+    assert len(scout.tools) == 9 and chase.tools == {}
+
+
+def test_ctx_without_profile_name_registers(plugin):
+    old = FakeCtx()
+    del old.profile_name  # profile_name이 없는 옛 Hermes
+    plugin.register(old)
+    assert len(old.tools) == 9
 
 
 def test_register_starts_no_thread_and_writes_nothing(plugin, tmp_path):

@@ -133,18 +133,18 @@ jobvault 웹 화면을 옮기지 않는다. **Hermes에 맞게 다시 설계한�
 
 ### 데이터와 갱신
 - `ctx.rest('/state')`를 React Query로. 페이지가 보일 때 15초 간격, 실행 중이면 5초 간격 재조회. 소켓은 쓰지 않는다(체이스 같은 보조 프로필에서는 501일 수 있다).
-- `ctx.rest`는 **Desktop에서 지금 선택된 에이전트**의 게이트웨이로 간다. Python 반쪽은 체이스에서만 켜므로, 다른 에이전트가 선택돼 있으면 404가 난다. 이때 화면은 깨지지 말고 EmptyState로 "jobvault는 체이스 에이전트에서 열립니다"와, SDK에 에이전트 전환 동작이 있으면 그 버튼을 보여 준다(`host.profiles`·`ctx.runAction` 목록에서 확인. 없으면 안내만).
+- `ctx.rest`는 **창의 활성 에이전트**(Bot Chat의 에이전트가 아니다)로 간다. 에이전트를 고르는 옵션이 없다. 그래서 패키지는 모든 에이전트에 설치·켜고, `register`가 체이스(`AGENT_PROFILE`)가 아니면 아무것도 등록하지 않고 끝난다. 백엔드는 게이트웨이가 `plugins.enabled`만 보고 붙이므로 어느 에이전트에서든 응답한다. 켜지 않은 에이전트가 활성이면 404 → 「이 에이전트에는 jobvault가 켜져 있지 않습니다」 안내.
 - 서버 꺼짐(503/`ok:false`)은 "jobvault 서버가 꺼져 있습니다 — 터미널에서 `jobvault`" 안내.
 
 ## 설치와 켜기 (README에 쓴다)
-1. 패키지 연결: `~/.hermes/profiles/chase/plugins/jobvault` → **jobvault 본 체크아웃**(`$HOME/Source/jobvault`, 워크트리가 아니다)의 `hermes/jobvault` 심링크. 심링크가 플러그인 탐색에서 동작하는지 확인하고, 안 되면 `hermes plugins install` 경로 설치 방법을 쓴다. 개발 중 시험 설치만 워크트리를 가리키고, 머지 뒤 본 체크아웃으로 바꾼다.
-2. 체이스 `config.yaml`: `plugins.enabled`에 `jobvault`, `plugins.entries.jobvault.allow_gateway_injection: true`.
+1. 패키지 연결: 모든 에이전트의 `plugins/jobvault`(default는 `~/.hermes/plugins/jobvault`) → **jobvault 본 체크아웃**(`$HOME/Source/jobvault`, 워크트리가 아니다)의 `hermes/jobvault` 심링크. 심링크가 플러그인 탐색에서 동작하는지 확인하고, 안 되면 `hermes plugins install` 경로 설치 방법을 쓴다. 개발 중 시험 설치만 워크트리를 가리키고, 머지 뒤 본 체크아웃으로 바꾼다.
+2. 모든 에이전트의 `plugins.enabled`에 `jobvault`. 체이스 `config.yaml`에만 `plugins.entries.jobvault.allow_gateway_injection: true`.
 3. 게이트웨이 재시작(모든 프로필의 봇이 잠깐 끊긴다).
 4. Desktop: Capabilities → Plugins → Rescan, jobvault 켜기.
 - 개발 중에는 Desktop 반쪽만 `~/.hermes/desktop-plugins/jobvault/plugin.js`에 복사해 hot reload로 다듬는다. 통합 패키지를 설치하기 전에 그 폴더를 지운다(같은 id 충돌).
 
 ## 알려진 제약
-- Desktop의 jobvault 페이지와 카드는 **Desktop에서 체이스 에이전트가 선택돼 있을 때만** 데이터를 받는다(`ctx.rest`가 선택된 에이전트 범위로 간다). 다른 에이전트에서는 안내 화면이 뜬다.
+- Desktop의 jobvault 페이지와 카드는 jobvault가 켜진 에이전트가 창의 활성 에이전트일 때 데이터를 받는다. 모든 에이전트에 켜 두므로 보통 늘 열린다. 새 에이전트는 따로 켜야 한다.
 - 백엔드 라우트는 게이트웨이 시작 때 붙는다. Python 반쪽을 바꾸면 게이트웨이를 재시작해야 반영된다(게이트웨이는 모든 프로필 공용).
 
 ## 구현에서 달라진 점

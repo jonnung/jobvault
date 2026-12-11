@@ -13,19 +13,22 @@ jobvault(취업 준비 도구)를 Hermes Desktop과 체이스(Hermes `chase` 프
 ## 설치
 
 1. **jobvault 서버를 켠다.** 저장소에서 `./jobvault` (기본 주소 `http://127.0.0.1:4777`). 다른 주소를 쓰면 게이트웨이를 띄우는 환경에 `JOBVAULT_URL`을 준다.
-2. **패키지를 체이스 프로필에 연결한다.** 심링크는 플러그인 탐색과 Desktop 반쪽 복사가 모두 따라간다.
+2. **패키지를 모든 에이전트에 연결하고 켠다.** Desktop 화면의 `ctx.rest`는 창의 활성 에이전트로 가므로, 어느 에이전트가 활성이어도 백엔드가 응답하게 모두 켠다. 도구·턴 알림·스킬은 `register`가 체이스(`AGENT_PROFILE`, 환경변수 `JOBVAULT_AGENT_PROFILE`로 바꾼다)에만 등록하고, 다른 에이전트에서는 바로 끝난다. 심링크는 플러그인 탐색과 Desktop 반쪽 복사가 모두 따라간다.
 
    ```sh
-   ln -s "$HOME/Source/jobvault/hermes/jobvault" ~/.hermes/profiles/chase/plugins/jobvault
+   src="$HOME/Source/jobvault/hermes/jobvault"
+   ln -s "$src" ~/.hermes/plugins/jobvault && hermes plugins enable --no-allow-tool-override jobvault   # default
+   for p in $(ls ~/.hermes/profiles); do
+     ln -s "$src" ~/.hermes/profiles/$p/plugins/jobvault
+     hermes -p "$p" plugins enable --no-allow-tool-override jobvault
+   done
    ```
 
-   개발 중에는 워크트리를 가리켜도 된다(머지 뒤 본 체크아웃으로 바꾼다). 이미 같은 id의 `~/.hermes/desktop-plugins/jobvault/`가 있으면(개발 중 복사본) 지운다. 같은 id가 겹친다.
-3. **체이스 `config.yaml`**(`~/.hermes/profiles/chase/config.yaml`)에 켠다.
+   새 에이전트를 만들면 그 에이전트에도 같은 두 줄을 실행한다. 안 하면 그 에이전트가 활성일 때 화면에 「이 에이전트에는 jobvault가 켜져 있지 않습니다」가 뜬다. 개발 중에는 워크트리를 가리켜도 된다(머지 뒤 본 체크아웃으로 바꾼다). 이미 같은 id의 `~/.hermes/desktop-plugins/jobvault/`가 있으면(개발 중 복사본) 지운다. 같은 id가 겹친다.
+3. **체이스에만 실행 끝 알림 권한을 준다**(`~/.hermes/profiles/chase/config.yaml`).
 
    ```yaml
    plugins:
-     enabled:
-       - jobvault
      entries:
        jobvault:
          allow_gateway_injection: true   # 실행 끝 알림(inject_message)에 필요하다
@@ -41,7 +44,7 @@ jobvault(취업 준비 도구)를 Hermes Desktop과 체이스(Hermes `chase` 프
 hermes plugins validate hermes/jobvault        # 저장소에서
 ```
 
-체이스에게 「jobvault 현황 알려 줘」라고 하면 `jobvault_overview`를 부른다. Desktop에서는 **체이스가 선택된 상태**에서 jobvault 버튼을 눌러야 데이터가 보인다.
+체이스에게 「jobvault 현황 알려 줘」라고 하면 `jobvault_overview`를 부른다. Desktop에서는 어느 에이전트가 활성이어도 jobvault 버튼으로 화면이 열린다. 다른 에이전트(예: `pm`)에게는 jobvault 도구가 없어야 한다.
 
 ## 쓰는 법
 
@@ -76,7 +79,7 @@ hermes/jobvault/
 
 ## 알려진 제약
 
-- **Desktop 화면은 체이스가 선택돼 있을 때만 데이터가 온다.** `ctx.rest`는 지금 선택된 에이전트의 게이트웨이로 가는데 Python 반쪽은 체이스에서만 켜므로, 다른 에이전트에서는 「체이스 에이전트에서 열립니다」 안내가 뜬다. SDK에 에이전트를 바꾸는 공개 동작이 없어서 전환 버튼은 없다.
+- **모든 에이전트에 켜 둬야 Desktop 화면이 늘 열린다.** `ctx.rest`에는 에이전트를 고르는 옵션이 없고, Desktop은 창의 활성 에이전트(Bot Chat의 에이전트가 아니다)로 보낸다. 켜지 않은 에이전트가 활성이면 안내 화면이 뜬다.
 - **Python 반쪽을 바꾸면 게이트웨이를 재시작해야 한다.** 백엔드 라우트와 도구 등록은 게이트웨이 시작 때 붙는다.
 - **회사 아이콘은 글자 아바타로 대신 그린다.** `ctx.rest`가 JSON용이라 `GET /companies/{id}/icon`(이진)을 화면이 받지 못한다. 프록시 라우트는 열려 있다.
 - **세션 key는 비공개 seam에서 읽는다.** 도구가 도는 대화를 알아야 끝 알림을 그 대화로 보낼 수 있는데, 공개된 방법이 없어 `hermes_cli.plugin_session.session_key()`를 쓴다(`hermes plugins validate`가 경고로 알린다). 못 읽으면 감시는 하되 알림은 다음 턴 훅에 맡긴다.

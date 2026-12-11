@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "jobvault"
 TOOLSET = "jobvault"
+AGENT_PROFILE = "chase"  # 도구·훅·스킬을 받는 에이전트. JOBVAULT_AGENT_PROFILE로 바꾼다
 
 HOOK_TIMEOUT = 1.0  # pre_llm_call의 상태 조회 제한(초). 턴을 막지 않는다
 WATCH_INTERVAL = 30.0  # 실행 감시 간격(초)
@@ -308,7 +309,20 @@ def _ensure_watcher(interval: float | None = None) -> bool:
 # ---------------------------------------------------------------- register
 
 
+def _agent_profile() -> str:
+    """도구·훅·스킬을 받을 에이전트(Hermes 프로필) 이름. 기본은 구직 담당 체이스."""
+    return os.environ.get("JOBVAULT_AGENT_PROFILE", "").strip() or AGENT_PROFILE
+
+
 def register(ctx) -> None:
+    # 플러그인은 모든 에이전트에 켠다. Desktop 화면의 ctx.rest가 창의 활성 에이전트로 가므로,
+    # 어느 에이전트가 활성이어도 백엔드(dashboard/plugin_api.py)가 응답해야 한다.
+    # 백엔드는 게이트웨이가 register와 따로 붙인다. 여기서는 에이전트 쪽 기능만 등록하고,
+    # 그건 체이스에게만 준다. 다른 에이전트는 공유 상태(_PLUGIN, 감시 스레드)를 건드리기 전에 끝낸다.
+    profile = getattr(ctx, "profile_name", None)
+    if profile is not None and profile != _agent_profile():
+        logger.debug("jobvault: %s 프로필에는 도구·훅을 등록하지 않는다", profile)
+        return
     _stop_watchers()
     _PLUGIN["ctx"] = ctx
     for name, schema in tools.SCHEMAS.items():

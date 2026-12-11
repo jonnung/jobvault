@@ -878,8 +878,8 @@ function JobvaultPage() {
     body = h('div', { style: col({ padding: 16 }) }, h(Skeleton, { style: { height: 20, width: '40%' } }), h(Skeleton, { style: { height: 20, width: '70%' } }), h(Skeleton, { style: { height: 20, width: '55%' } }))
   } else if (kind === 'agent') {
     body = h(Notice, {
-      description: `지금 선택된 에이전트(${profile || '알 수 없음'})에는 jobvault가 연결돼 있지 않습니다. 에이전트 목록에서 체이스를 고른 뒤 다시 열어 주세요.`,
-      title: 'jobvault는 체이스 에이전트에서 열립니다'
+      description: `창의 활성 에이전트(${profile || '알 수 없음'})에 jobvault 플러그인이 켜져 있지 않습니다. jobvault 레포의 hermes/README.md 설치 절차대로 이 에이전트에도 켜 주세요. 도구와 현황 알림은 체이스에만 붙습니다.`,
+      title: '이 에이전트에는 jobvault가 켜져 있지 않습니다'
     })
   } else if (kind === 'down') {
     body = h(Notice, {
