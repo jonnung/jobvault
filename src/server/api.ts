@@ -228,6 +228,12 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
     return c.json({ ok: true, ...r })
   })
 
+  // 기본 이력서를 바꾼다(기본 판은 하나)
+  app.post('/api/resumes/:id/default', (c) => {
+    ops.setDefaultResume(root, param(c, 'id', resumeId, '이력서 id'), BY)
+    return c.json({ ok: true })
+  })
+
   app.post('/api/sources/:skill', async (c) => {
     const { enabled } = await body(c, enabledBody, '조사 소스')
     ops.setSourceEnabled(root, param(c, 'skill', skillName, '스킬'), enabled, BY)

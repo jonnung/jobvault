@@ -588,6 +588,29 @@ const safeFileName = (name: string) => {
   return cleaned.length > 0 && cleaned !== 'resume.json' ? cleaned : 'file'
 }
 
+// 이력서 판 하나를 기본(isSource)으로 정한다. 기본 판은 최대 하나: 한 번의 잠금 안에서 다른 판은 모두 false로 바꾼다.
+// 바뀐 판만 다시 쓴다. 없는 id면 ValidationError
+export function setDefaultResume(root: string, id: string, by: string): void {
+  withLock(root, () => {
+    const dir = abs(root, `resumes/${validate(s.resumeId, id, '이력서 id')}`)
+    const path = join(dir, 'resume.json')
+    if (!existsSync(path)) throw new ValidationError('기본 이력서', [{ path: 'id', message: '이력서를 찾지 못했습니다' }])
+    const doc = validate(s.resume, readJson(path), id)
+    // 이미 기본이어도 다른 판에 기본이 남아 있으면 정리한다(그 판 자체는 다시 쓰지 않는다)
+    const others = () => {
+      for (const d of readdirSync(abs(root, 'resumes'))) {
+        const other = join(abs(root, `resumes/${d}`), 'resume.json')
+        if (d === id || !existsSync(other)) continue
+        const otherDoc = validate(s.resume, readJson(other), d)
+        if (!otherDoc.isSource) continue
+        writeJsonAtomic(other, validate(s.resume, touch({ ...otherDoc, isSource: false }, by), '이력서'))
+      }
+    }
+    if (!doc.isSource) writeJsonAtomic(path, validate(s.resume, touch({ ...doc, isSource: true }, by), '이력서'))
+    others()
+  })
+}
+
 export function addResume(root: string, input: { label: string; date: string; isSource: boolean; note: string }, file: { name: string; bytes: Uint8Array } | null, by: string): { id: string } {
   return withLock(root, () => {
     const id = `CV-${pad4(nextNumber(root, 'resumes', /^CV-(\d{4,})$/))}`
@@ -598,7 +621,19 @@ export function addResume(root: string, input: { label: string; date: string; is
       fileName = safeFileName(file.name)
       writeFileSync(join(dir, fileName), file.bytes)
     }
-    const doc = { ...stamp(by), id, ...input, file: fileName }
+    // 기본은 최대 하나. 이미 판이 하나도 없으면 고르지 않았어도 기본이 된다
+    const existing = existsSync(abs(root, 'resumes'))
+      ? readdirSync(abs(root, 'resumes')).filter((d) => existsSync(join(abs(root, `resumes/${d}`), 'resume.json'))).map((d) => validate(s.resume, readJson(join(abs(root, `resumes/${d}`), 'resume.json')), d))
+      : []
+    const isSource = input.isSource || existing.length === 0
+    if (isSource) {
+      for (const doc of existing) {
+        if (!doc.isSource) continue
+        const p = join(abs(root, `resumes/${doc.id}`), 'resume.json')
+        writeJsonAtomic(p, validate(s.resume, touch({ ...doc, isSource: false }, by), '이력서'))
+      }
+    }
+    const doc = { ...stamp(by), id, ...input, isSource, file: fileName }
     writeJsonAtomic(join(dir, 'resume.json'), validate(s.resume, doc, '이력서'))
     return { id }
   })

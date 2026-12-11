@@ -121,7 +121,7 @@ export async function runSingleTask(
 ): Promise<void> {
   switch (task) {
     case 'import-resume':
-      await importResume(ctx, deps?.extractText === undefined ? undefined : { extractText: deps.extractText })
+      await importResume(ctx, o.target, deps?.extractText === undefined ? undefined : { extractText: deps.extractText })
       return
     case 'update-application': {
       if (o.target === null) throw new ops.ValidationError('지원 기록', [{ path: 'target', message: '대상 지원을 정해 주세요' }])

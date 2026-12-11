@@ -253,3 +253,49 @@ describe('낸 이력서', () => {
     expect(check(root).issues.filter((i) => i.level === 'error' && i.file.includes('_removed'))).toEqual([])
   })
 })
+
+describe('기본 이력서', () => {
+  it('setDefaultResume이 기본 판을 하나로 만들고 다른 판은 풀린다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    ops.setDefaultResume(root, b.id, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(true)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(false)
+    expect(() => ops.setDefaultResume(root, 'CV-9999', by)).toThrow(ops.ValidationError)
+  })
+
+  it('addResume: 첫 판은 고르지 않아도 기본이 되고, 기본으로 올리면 다른 판이 풀린다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: false, note: '' }, null, by)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(true)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    const c = ops.addResume(root, { label: '셋째 판', date: '2026-12-03', isSource: true, note: '' }, null, by)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${c.id}/resume.json`).isSource).toBe(true)
+  })
+
+  it('기본 판이 둘 이상이면 check가 오류를 낸다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    // addResume이 첫 판을 자동으로 기본으로 만들었으니, 파일을 직접 고쳐 둘 다 기본이 된 상태를 만든다
+    const j1 = read(`resumes/${a.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${a.id}/resume.json`), JSON.stringify({ ...j1, isSource: true }))
+    const j2 = read(`resumes/${b.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${b.id}/resume.json`), JSON.stringify({ ...j2, isSource: true }))
+    const issues = check(root).issues.filter((i) => i.message === '기본 이력서가 둘 이상입니다')
+    expect(issues).toHaveLength(1)
+    expect(issues[0]?.level).toBe('error')
+  })
+
+  it('setDefaultResume이 이미 기본인 판을 고르면 다른 판에 남은 기본도 정리된다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: true, note: '' }, null, by)
+    // addResume이 기본을 정리했으니 파일로 직접 고쳐 둘 다 기본이 된 상태를 만든다
+    const j2 = read(`resumes/${b.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${b.id}/resume.json`), JSON.stringify({ ...j2, isSource: true }))
+    ops.setDefaultResume(root, a.id, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(true)
+  })
+})
