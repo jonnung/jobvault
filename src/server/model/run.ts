@@ -20,6 +20,7 @@ export type ResearchStageDeps = { run?: ScriptRunner; research?: ResearchDeps }
 export type SingleTaskDeps = ResearchStageDeps & {
   extractText?: (file: string) => Promise<string | null>
   commute?: (ids: string[] | null) => Promise<void>
+  rescore?: { ids: string[]; left: number }
 }
 
 // heal_policy(docs/model-mode.md §1): 모델 실행은 스크립트를 고치지 않는다.
@@ -115,13 +116,23 @@ export async function runResearchStage(
 // commute 는 모델을 쓰지 않고 deps.commute(기계가 scripts/commute.ts 를 돌린다)만 부른다.
 export async function runSingleTask(
   ctx: StageCtx,
-  task: 'research-company' | 'import-resume' | 'commute' | 'update-application' | 'prep-application',
+  task: 'rescore-jobs' | 'research-company' | 'import-resume' | 'commute' | 'update-application' | 'prep-application',
   o: { target: string | null; note: string | null; skills: string[] },
   deps?: SingleTaskDeps,
 ): Promise<void> {
   switch (task) {
+    case 'rescore-jobs': {
+      // runner 가 시작 시점의 대상을 deps.rescore 로 넘긴다. 모델이 대상마다 적합도를 다시 매긴다
+      const ids = deps?.rescore?.ids ?? []
+      const left = deps?.rescore?.left ?? 0
+      step(ctx, { skill: 'job-fit', phase: null, status: 'running', note: `다시 매길 공고 ${ids.length}건` })
+      const results = await forEachItem(ctx, '적합도 다시 매기기', ids, async (id) => { await scoreFit(ctx, id) })
+      if (results.stopped !== null) ctx.log(`적합도 다시 매기기를 멈췄습니다(${results.stopped}). 남은 공고는 다음 실행에서 합니다`)
+      step(ctx, { skill: 'job-fit', phase: null, status: results.failed > 0 ? 'failed' : 'done', updated: results.ok, note: left > 0 ? `남은 공고 ${left}건은 다음 실행에서 합니다` : undefined })
+      return
+    }
     case 'import-resume':
-      await importResume(ctx, deps?.extractText === undefined ? undefined : { extractText: deps.extractText })
+      await importResume(ctx, o.target, deps?.extractText === undefined ? undefined : { extractText: deps.extractText })
       return
     case 'update-application': {
       if (o.target === null) throw new ops.ValidationError('지원 기록', [{ path: 'target', message: '대상 지원을 정해 주세요' }])

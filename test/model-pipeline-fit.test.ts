@@ -51,7 +51,7 @@ describe('scoreFit', () => {
     expect(await scoreFit(ctx(client), id)).toBe('scored')
     const fit = readJob(id).fit
     expect(fit).toMatchObject({ score: 82, reasons: ['React 경력이 맞음'], gaps: ['리더십 경험 부족'] })
-    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Date.parse(before))
+    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Math.floor(Date.parse(before) / 1000) * 1000)
   })
 
   it('score가 null이면 쓰지 않고 skipped', async () => {

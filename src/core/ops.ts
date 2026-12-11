@@ -44,6 +44,13 @@ function touch<T extends { updatedAt: string; updatedBy: string }>(value: T, by:
   return { ...value, updatedAt: nowIso(), updatedBy: by }
 }
 
+// fit의 scoredAt은 서버가 찍는다(에이전트가 준 값은 무시한다). fit을 저장할 때마다 지금 시각으로 덮는다.
+// 점수가 같아도 다시 매긴 것이므로 시각은 새로 찍어야 한다(그래야 다시 매기기 뒤에 「낡음」이 사라진다)
+function restampFit<T extends { fit: s.Job['fit'] }>(next: T, t: string): T {
+  const f = next.fit
+  return f ? { ...next, fit: { ...f, scoredAt: t } } : next
+}
+
 // 패치는 맨 위 필드 단위로 덮는다. 메타와 id는 바꿀 수 없다
 const LOCKED = new Set(['schemaVersion', 'createdAt', 'updatedAt', 'updatedBy', 'id'])
 function applyPatch<T extends object>(current: T, patch: Record<string, unknown>): T {
@@ -197,7 +204,7 @@ function addJobInner(root: string, input: unknown, by: string): AddJobResult {
     const similar = sameCompany.filter((j) => similarTitles(j.title, inp.title, companyName)).map((j) => j.id)
     const id = `J-${pad4(nextNumber(root, 'jobs', /^J-(\d{4,})\.json$/))}`
     const { companyName: _n, source: _s, ...fields } = inp
-    const fresh = {
+    const fresh = restampFit({
       ...stamp(by),
       id,
       ...fields,
@@ -208,7 +215,7 @@ function addJobInner(root: string, input: unknown, by: string): AddJobResult {
       mergedInto: null,
       viewedAt: null,
       change: null,
-    }
+    }, t)
     writeJsonAtomic(abs(root, `jobs/${id}.json`), validate(s.job, fresh, '공고'))
     return similar.length > 0
       ? { action: 'created-possible-duplicate' as const, id, duplicates: similar }
@@ -229,7 +236,7 @@ export function setJob(root: string, id: string, patch: unknown, by: string): vo
     const path = abs(root, `jobs/${validate(s.jobId, id, '공고 id')}.json`)
     if (!existsSync(path)) throw new ValidationError('공고', [{ path: 'id', message: `공고 ${id}가 없습니다` }])
     const current = validate(s.job, readJson(path), `jobs/${id}.json`)
-    const next = validate(s.job, touch(applyPatch(current, p), by), '공고')
+    const next = validate(s.job, touch(restampFit(applyPatch(current, p), nowIso()), by), '공고')
     if (next.mergedInto !== null && next.mergedInto !== current.mergedInto) assertMergeTarget(root, id, next.mergedInto)
     writeJsonAtomic(path, next)
   })
@@ -466,7 +473,23 @@ export function finishRun(root: string, id: string, status: s.Run['status'], err
     const path = abs(root, `runs/${validate(s.runId, id, '실행 id')}.json`)
     if (!existsSync(path)) throw new ValidationError('실행', [{ path: 'id', message: `실행 ${id}가 없습니다` }])
     const run = validate(s.run, readJson(path), `runs/${id}.json`)
-    const next = touch({ ...run, status, finishedAt: nowIso(), errors: [...run.errors, ...errors] }, by)
+    let final = status
+    let extra = errors
+    // 이력서 가져오기(import-resume)를 done으로 닫으려면 실제로 이력이 저장됐어야 한다.
+    // career.json 또는 me.json 중 하나라도 이번 실행 시작 시각 이상으로 갱신됐으면 성공이다(같은 초 동률은 포함)
+    if (run.task === 'import-resume' && status === 'done') {
+      const changed = ['career', 'me'].some((name) => {
+        const p = abs(root, `profile/${name}.json`)
+        if (!existsSync(p)) return false
+        const doc = readJson(p) as { updatedAt?: string }
+        return doc.updatedAt !== undefined && Date.parse(doc.updatedAt) >= Date.parse(run.startedAt)
+      })
+      if (!changed) {
+        final = 'failed'
+        extra = [...errors, '이력을 저장하지 못했습니다(career.json이 이번 실행에서 바뀌지 않았습니다)']
+      }
+    }
+    const next = touch({ ...run, status: final, finishedAt: nowIso(), errors: [...run.errors, ...extra] }, by)
     writeJsonAtomic(path, validate(s.run, next, '실행'))
   })
 }
@@ -588,6 +611,29 @@ const safeFileName = (name: string) => {
   return cleaned.length > 0 && cleaned !== 'resume.json' ? cleaned : 'file'
 }
 
+// 이력서 판 하나를 기본(isSource)으로 정한다. 기본 판은 최대 하나: 한 번의 잠금 안에서 다른 판은 모두 false로 바꾼다.
+// 바뀐 판만 다시 쓴다. 없는 id면 ValidationError
+export function setDefaultResume(root: string, id: string, by: string): void {
+  withLock(root, () => {
+    const dir = abs(root, `resumes/${validate(s.resumeId, id, '이력서 id')}`)
+    const path = join(dir, 'resume.json')
+    if (!existsSync(path)) throw new ValidationError('기본 이력서', [{ path: 'id', message: '이력서를 찾지 못했습니다' }])
+    const doc = validate(s.resume, readJson(path), id)
+    // 이미 기본이어도 다른 판에 기본이 남아 있으면 정리한다(그 판 자체는 다시 쓰지 않는다)
+    const others = () => {
+      for (const d of readdirSync(abs(root, 'resumes'))) {
+        const other = join(abs(root, `resumes/${d}`), 'resume.json')
+        if (d === id || !existsSync(other)) continue
+        const otherDoc = validate(s.resume, readJson(other), d)
+        if (!otherDoc.isSource) continue
+        writeJsonAtomic(other, validate(s.resume, touch({ ...otherDoc, isSource: false }, by), '이력서'))
+      }
+    }
+    if (!doc.isSource) writeJsonAtomic(path, validate(s.resume, touch({ ...doc, isSource: true }, by), '이력서'))
+    others()
+  })
+}
+
 export function addResume(root: string, input: { label: string; date: string; isSource: boolean; note: string }, file: { name: string; bytes: Uint8Array } | null, by: string): { id: string } {
   return withLock(root, () => {
     const id = `CV-${pad4(nextNumber(root, 'resumes', /^CV-(\d{4,})$/))}`
@@ -598,7 +644,19 @@ export function addResume(root: string, input: { label: string; date: string; is
       fileName = safeFileName(file.name)
       writeFileSync(join(dir, fileName), file.bytes)
     }
-    const doc = { ...stamp(by), id, ...input, file: fileName }
+    // 기본은 최대 하나. 이미 판이 하나도 없으면 고르지 않았어도 기본이 된다
+    const existing = existsSync(abs(root, 'resumes'))
+      ? readdirSync(abs(root, 'resumes')).filter((d) => existsSync(join(abs(root, `resumes/${d}`), 'resume.json'))).map((d) => validate(s.resume, readJson(join(abs(root, `resumes/${d}`), 'resume.json')), d))
+      : []
+    const isSource = input.isSource || existing.length === 0
+    if (isSource) {
+      for (const doc of existing) {
+        if (!doc.isSource) continue
+        const p = join(abs(root, `resumes/${doc.id}`), 'resume.json')
+        writeJsonAtomic(p, validate(s.resume, touch({ ...doc, isSource: false }, by), '이력서'))
+      }
+    }
+    const doc = { ...stamp(by), id, ...input, isSource, file: fileName }
     writeJsonAtomic(join(dir, 'resume.json'), validate(s.resume, doc, '이력서'))
     return { id }
   })

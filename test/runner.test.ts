@@ -67,6 +67,8 @@ describe('closeIfOpen', () => {
     writeFileSync(join(root, 'stray.txt'), '정해진 자리가 아닌 파일') // 실행 전부터 있던 오류
     const before = errorKeys(root)
     expect(before.size).toBeGreaterThan(0)
+    // import-resume 실행은 closeIfOpen이 finishRun 검증을 거친다: 이력이 저장됐어야 done이 된다
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, 'system')
     const id = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, 'system').id
     rememberBaseline(id, before)
     closeIfOpen(root, id, 'done', [])
@@ -77,6 +79,7 @@ describe('closeIfOpen', () => {
     const root = vault()
     writeFileSync(join(root, 'old.txt'), '전부터 있던 것')
     const before = errorKeys(root)
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, 'system')
     const id = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, 'system').id
     rememberBaseline(id, before)
     writeFileSync(join(root, 'new.txt'), '이번 실행이 만든 것')
@@ -106,6 +109,13 @@ describe('에이전트 권한', () => {
     expect(p.disallowed).toContain('Bash(node .agents/skills.local/*)')
   })
 
+  it('입력 파일 자리에만 쓰고, 그 파일을 에이전트가 돌리지 못한다', () => {
+    const p = claudePermissions('/tmp/jv-data', 'import-resume')
+    expect(p.allowed).toContain('Write(.cache/agent-input/**)')
+    expect(p.disallowed).toContain('Bash(node .cache/*)')
+    expect(CLAUDE_TOOL_GUIDE).toContain('.cache/agent-input/')
+  })
+
   it('브라우저와 파일 읽기를 통째로 맡기지 않는다', () => {
     const p = claudePermissions('/tmp/jv-data', 'find-jobs')
     expect(p.allowed.some((x) => x.startsWith('Bash(ego-browser'))).toBe(false)
@@ -133,6 +143,7 @@ describe('에이전트 권한', () => {
     const at = (flag: string) => cmd.args[cmd.args.indexOf(flag) + 1]
     expect(at('-C')).toBe('/tmp/jv-data')
     expect(at('--add-dir')).toBe(join(repo, '.agents', 'skills.local'))
+    expect(cmd.args).toContain(join(repo, '.cache', 'agent-input'))
     expect(cmd.args).not.toContain(repo)
   })
 

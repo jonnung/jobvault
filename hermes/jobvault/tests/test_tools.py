@@ -78,6 +78,16 @@ def test_overview_summarizes_state(state: dict) -> None:
     ]
 
 
+def test_overview_counts_stale_fits(state: dict) -> None:
+    # 이력(career)이 공고의 fit.scoredAt(2026-12-09T19:10+09:00)보다 늦다.
+    # 열린 공고 J-0001~J-0005 가운데 적합도가 낡은 네 건. J-0004는 적합도가 없고,
+    # J-0006은 닫혔고 J-0007은 합쳐졌다
+    state["singles"]["career"] = {"updatedAt": "2026-12-10T09:00:00+09:00"}
+    result = tools.overview(state, today=date(2026, 12, 10))
+
+    assert result["stale_fits"] == 4
+
+
 def test_overview_top_limit(state: dict) -> None:
     result = tools.overview(state, today=date(2026, 12, 10), top=1)
 
@@ -311,6 +321,26 @@ def test_start_run_rejects_unknown_task(client: JobvaultClient, fake: FakeJobvau
 
     assert result["ok"] is False
     assert fake.requests_to("POST", "/api/runs") == []
+
+
+def test_start_run_rescore_jobs(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_start_run"]({"task": "rescore-jobs", "ids": ["J-0001", "J-0003"]}, client)
+
+    assert result["ok"] is True
+    request = fake.requests_to("POST", "/api/runs")[0]
+    assert request["body"] == {
+        "task": "rescore-jobs",
+        "agent": "claude-code",
+        "ids": ["J-0001", "J-0003"],
+    }
+
+
+def test_start_run_rescore_jobs_without_ids(client: JobvaultClient, fake: FakeJobvault) -> None:
+    result = tools.HANDLERS["jobvault_start_run"]({"task": "rescore-jobs"}, client)
+
+    assert result["ok"] is True
+    request = fake.requests_to("POST", "/api/runs")[0]
+    assert request["body"] == {"task": "rescore-jobs", "agent": "claude-code"}
 
 
 def test_start_run_schema_leaves_agent_to_settings() -> None:

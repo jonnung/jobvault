@@ -166,6 +166,35 @@ describe('run', () => {
   })
 })
 
+describe('finishRun: 이력서 가져오기 검증', () => {
+  it('import-resume 실행을 done으로 닫으려 했지만 이력이 그대로면 failed로 남긴다', () => {
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('failed')
+    expect(run.errors.some((e: string) => e.includes('이력을 저장하지 못했습니다'))).toBe(true)
+  })
+
+  it('실행 시작 뒤에 career.json이 바뀌었으면 done으로 닫는다', () => {
+    // setSingle 은 실행 전에 쓰고, finishRun 검사 전에 다시 쓴다: updatedAt 은 실행 id와 같은 초라
+    // '>' 비교가 동률을 놓친다(새로 쓴 파일이 검사보다 먼저 읽히면 실패한다)
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, by)
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, by)
+    ops.setSingle(root, 'career', { experiences: [{ company: '노을랩스', role: '프론트엔드 개발자', period: { start: '2023-01', end: null }, employment: 'full-time', summary: 'React 서비스 개발', achievements: [], skills: [] }], projects: [], education: [], certifications: [] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('done')
+    expect(run.errors).toEqual([])
+  })
+
+  it('다른 작업은 이력 검증을 거치지 않는다', () => {
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'find-jobs', skills: ['source-wanted'] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('done')
+  })
+})
+
 describe('주요 업무(duties)와 전형(hiring)', () => {
   it('새로 더한 공고는 주요 업무와 전형을 갖고, 칸이 생기기 전 공고(null)는 공고 업데이트가 다시 읽어 채운다', async () => {
     const { computeTodo } = await import('../src/core/todo.ts')
@@ -251,5 +280,87 @@ describe('낸 이력서', () => {
     expect(readdirSync(join(root, 'applications', id, '_removed'))).toHaveLength(1)
     expect(() => ops.removeAppDocument(root, id, 0, by)).toThrow()
     expect(check(root).issues.filter((i) => i.level === 'error' && i.file.includes('_removed'))).toEqual([])
+  })
+})
+
+describe('기본 이력서', () => {
+  it('setDefaultResume이 기본 판을 하나로 만들고 다른 판은 풀린다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    ops.setDefaultResume(root, b.id, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(true)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(false)
+    expect(() => ops.setDefaultResume(root, 'CV-9999', by)).toThrow(ops.ValidationError)
+  })
+
+  it('addResume: 첫 판은 고르지 않아도 기본이 되고, 기본으로 올리면 다른 판이 풀린다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: false, note: '' }, null, by)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(true)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    const c = ops.addResume(root, { label: '셋째 판', date: '2026-12-03', isSource: true, note: '' }, null, by)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${c.id}/resume.json`).isSource).toBe(true)
+  })
+
+  it('기본 판이 둘 이상이면 check가 오류를 낸다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
+    // addResume이 첫 판을 자동으로 기본으로 만들었으니, 파일을 직접 고쳐 둘 다 기본이 된 상태를 만든다
+    const j1 = read(`resumes/${a.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${a.id}/resume.json`), JSON.stringify({ ...j1, isSource: true }))
+    const j2 = read(`resumes/${b.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${b.id}/resume.json`), JSON.stringify({ ...j2, isSource: true }))
+    const issues = check(root).issues.filter((i) => i.message === '기본 이력서가 둘 이상입니다')
+    expect(issues).toHaveLength(1)
+    expect(issues[0]?.level).toBe('error')
+  })
+
+  it('setDefaultResume이 이미 기본인 판을 고르면 다른 판에 남은 기본도 정리된다', () => {
+    const a = ops.addResume(root, { label: '첫 판', date: '2026-12-01', isSource: true, note: '' }, null, by)
+    const b = ops.addResume(root, { label: '둘째 판', date: '2026-12-02', isSource: true, note: '' }, null, by)
+    // addResume이 기본을 정리했으니 파일로 직접 고쳐 둘 다 기본이 된 상태를 만든다
+    const j2 = read(`resumes/${b.id}/resume.json`)
+    writeFileSync(join(root, `resumes/${b.id}/resume.json`), JSON.stringify({ ...j2, isSource: true }))
+    ops.setDefaultResume(root, a.id, by)
+    expect(read(`resumes/${b.id}/resume.json`).isSource).toBe(false)
+    expect(read(`resumes/${a.id}/resume.json`).isSource).toBe(true)
+  })
+})
+
+describe('적합도 scoredAt은 서버가 찍는다', () => {
+  const oldFit = { score: 70, reasons: ['예전에 매김'], gaps: [], scoredAt: '2020-01-01T00:00:00+09:00' }
+
+  it('새 공고에 들어온 scoredAt은 무시하고 지금 시각으로 찍는다', () => {
+    const before = Date.now()
+    const id = ops.addJob(root, { ...wanted(9), fit: oldFit }, by).id
+    const fit = read(`jobs/${id}.json`).fit
+    expect(fit.score).toBe(70)
+    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
+    expect(fit.scoredAt).not.toBe(oldFit.scoredAt)
+  })
+
+  it('scoredAt을 빼고 보내도 저장된다(서버가 찍는다)', () => {
+    const id = ops.addJob(root, wanted(11), by).id
+    ops.setJob(root, id, { fit: { score: 70, reasons: ['근거'], gaps: [] } }, by)
+    const fit = read(`jobs/${id}.json`).fit
+    expect(fit.score).toBe(70)
+    expect(typeof fit.scoredAt).toBe('string')
+  })
+
+  it('fit을 다시 저장하면 같은 점수라도 지금 시각으로 찍는다(보내온 scoredAt은 무시한다)', () => {
+    const id = ops.addJob(root, wanted(10), by).id
+    const path = `jobs/${id}.json`
+    const job = read(path)
+    writeFileSync(join(root, path), JSON.stringify({ ...job, fit: oldFit }, null, 2) + '\n')
+
+    // 화면이 공고 전체를 다시 보내거나 같은 점수로 다시 매겨도, 저장한 시각이 곧 「지금 매긴 것」이다
+    const before = Date.now()
+    ops.setJob(root, id, { fit: { ...oldFit, scoredAt: '2000-01-01T00:00:00+09:00' } }, by)
+    const fit = read(path).fit
+    expect(fit.score).toBe(70)
+    expect(fit.scoredAt).not.toBe(oldFit.scoredAt)
+    expect(Date.parse(fit.scoredAt)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
   })
 })

@@ -43,6 +43,7 @@ export const api = {
   // 일부 칸만 바꾼다(준 칸만 덮고 나머지는 그대로)
   patchSingle: (name: string, partial: Record<string, unknown>) => call('PATCH', `/api/singles/${name}`, partial),
   addResume: (form: FormData) => call<{ id: string }>('POST', '/api/resumes', form),
+  setDefaultResume: (id: string) => call('POST', `/api/resumes/${id}/default`),
   setSource: (skill: string, enabled: boolean) => call('POST', `/api/sources/${skill}`, { enabled }),
   addCareer: (input: string) => call<{ action: 'added' | 'exists'; name: string }>('POST', '/api/watchlist', { input }),
   setCareerEnabled: (name: string, enabled: boolean) => call('PATCH', `/api/watchlist/${encodeURIComponent(name)}`, { enabled }),

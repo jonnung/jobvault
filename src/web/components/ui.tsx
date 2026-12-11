@@ -17,12 +17,13 @@ export function Tag({ children }: { children: ReactNode }) {
   return <span className="ui-tag">{children}</span>
 }
 
-export function Fit({ score }: { score: number | null | undefined }) {
+export function Fit({ score, stale }: { score: number | null | undefined; stale?: boolean }) {
   if (score === null || score === undefined) return <span className="app-muted">—</span>
   return (
-    <span className={`app-fit app-fit--${fitLevel(score)}`} aria-label={`적합도 ${score}`}>
+    <span className={`app-fit app-fit--${fitLevel(score)}`} aria-label={`적합도 ${score}${stale ? ' (낡음)' : ''}`}>
       <span className="app-fit__bar"><span style={{ width: `${score}%` }} /></span>
       {score}
+      {stale ? <span className="app-fit__stale" title="이력이 바뀌기 전에 매긴 점수입니다">낡음</span> : null}
     </span>
   )
 }

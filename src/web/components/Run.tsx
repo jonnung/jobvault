@@ -7,12 +7,13 @@ import { Badge } from './ui.tsx'
 import { runStatusLabel, runStatusTone } from '../lib/labels.ts'
 import { useSave, SaveStatus } from './forms.tsx'
 
-export type RunTask = 'find-jobs' | 'update-jobs' | 'import-resume' | 'update-application' | 'prep-application'
+export type RunTask = 'find-jobs' | 'update-jobs' | 'rescore-jobs' | 'import-resume' | 'update-application' | 'prep-application'
 type Request = { task: RunTask; target?: string | null; ids?: string[]; note?: string | null }
 
 const TASK_TITLE: Record<RunTask, string> = {
   'find-jobs': '새 공고 찾기',
   'update-jobs': '공고 업데이트',
+  'rescore-jobs': '적합도 다시 매기기',
   'import-resume': '이력서 읽기',
   'update-application': '지원 기록 채우기',
   'prep-application': '지원 준비',
@@ -43,7 +44,7 @@ function RunDialog({ req, state, onClose }: { req: Request; state: VaultState; o
   useEffect(() => {
     if (req.task === 'find-jobs' || req.task === 'update-jobs') void api.todo(req.task, req.ids).then(setTodo).catch(() => setTodo(null))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const needsBrowser = req.task !== 'import-resume' && req.task !== 'update-application' && req.task !== 'prep-application'
+  const needsBrowser = req.task !== 'rescore-jobs' && req.task !== 'import-resume' && req.task !== 'update-application' && req.task !== 'prep-application'
   const browser = useBrowser()
   const noBrowser = needsBrowser && browser.info !== null && !browser.info.installed
   const sourceOn = Object.entries(state.singles.sources?.skills ?? {}).some(([k, v]) => v.enabled && k.startsWith('source-'))
@@ -361,6 +362,18 @@ function RunPreview({ req, state, todo }: { req: Request; state: VaultState; tod
       <div className="app-preview">
         {rows.length > 0 ? <ul>{rows.map((r) => <li key={r}>{r}</li>)}</ul> : <p>지금 다시 확인할 공고나 조사할 회사가 없습니다. 24시간 안에 확인한 공고는 건너뜁니다.</p>}
         <p className="app-muted">공고 다시 확인과 출퇴근 재기는 에이전트 없이 합니다. 에이전트는 바뀐 공고 다시 읽기와 회사 조사가 있을 때만 띄웁니다.</p>
+      </div>
+    )
+  }
+  if (req.task === 'rescore-jobs') {
+    return (
+      <div className="app-preview">
+        {req.ids?.length
+          ? <p>고른 공고 {req.ids.length}건의 적합도를 지금 이력으로 다시 매깁니다.</p>
+          : <>
+            <p>적합도가 낡은 공고를 지금 이력으로 다시 매깁니다.</p>
+            <p className="app-muted">한 번에 40건까지 하고, 남은 공고는 다음 실행에서 합니다.</p>
+          </>}
       </div>
     )
   }

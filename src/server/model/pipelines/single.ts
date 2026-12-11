@@ -93,10 +93,17 @@ const httpUrl = (value: string | null): string | null => {
   return s.webUrl.safeParse(value).success ? value : null
 }
 
-// isSource가 true인 판, 없으면 날짜가 가장 최근인 판. 없으면 null
-function pickResume(root: string): z.infer<typeof s.resume> | null {
+// target이 있으면 그 판, 없으면 isSource가 true인 판, 그것도 없으면 날짜가 가장 최근인 판. 형식이 틀리거나 판이 없으면 null
+function pickResume(root: string, target?: string | null): z.infer<typeof s.resume> | null {
   const dir = abs(root, 'resumes')
   if (!existsSync(dir)) return null
+  if (target !== undefined && target !== null) {
+    const id = s.resumeId.safeParse(target) // 형식이 틀리면 NotFound 대신 ValidationError로 간다
+    if (!id.success) return null
+    const path = abs(root, `resumes/${id.data}/resume.json`)
+    if (!existsSync(path)) return null
+    return s.resume.parse(readJson(path))
+  }
   const docs: z.infer<typeof s.resume>[] = []
   for (const d of readdirSync(dir)) {
     const path = abs(root, `resumes/${d}/resume.json`)
@@ -155,9 +162,9 @@ async function defaultExtractText(file: string): Promise<string | null> {
   return null
 }
 
-export async function importResume(ctx: StageCtx, deps?: ResumeImportDeps): Promise<void> {
-  const pick = pickResume(ctx.root)
-  if (pick === null) throw new ops.ValidationError('이력서', [{ path: 'resumes', message: '올린 이력서가 없습니다' }])
+export async function importResume(ctx: StageCtx, target?: string | null, deps?: ResumeImportDeps): Promise<void> {
+  const pick = pickResume(ctx.root, target)
+  if (pick === null) throw new ops.ValidationError('이력서', [{ path: 'resumes', message: target ? `이력서를 찾지 못했습니다: ${target}` : '올린 이력서가 없습니다' }])
   const extract = deps?.extractText ?? defaultExtractText
   // 원본 파일이 있으면 그 글로 하고, 파일이 없으면 resume.json의 note를 글로 쓴다(읽을 수 있는 판이 없으면 거절)
   let text: string | null = pick.file === null ? pick.note : await extract(abs(ctx.root, `resumes/${pick.id}/${pick.file}`))
@@ -188,8 +195,9 @@ export async function importResume(ctx: StageCtx, deps?: ResumeImportDeps): Prom
     signal: ctx.signal,
   })
 
-  // career 쓰기: 사람이 고친 이력이 있으면 덮어쓰지 않는다
-  if (prevCareer?.updatedBy === 'user') {
+  // career 쓰기: target이 있으면 사용자가 그 판으로 다시 채우기로 고른 것이므로 사람이 고친 이력도 덮어쓴다.
+  // target이 없으면(null 또는 undefined) 사람이 고친 이력이 있을 때 덮어쓰지 않는다
+  if (prevCareer?.updatedBy === 'user' && (target === undefined || target === null)) {
     ctx.log('사람이 고친 이력이 있어 덮어쓰지 않음')
   } else {
     const career = out.career

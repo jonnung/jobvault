@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as ops from '../src/core/ops.ts'
 import { importResume, prepApplication, updateApplication, resumeImportOutput, updateApplicationOutput, prepApplicationOutput } from '../src/server/model/pipelines/single.ts'
+import { runSingleTask } from '../src/server/model/run.ts'
 import { jsonSchemaOf, ModelError } from '../src/server/model/client.ts'
 import { FakeModelClient } from './helpers/fakeModelClient.ts'
 import type { StageCtx } from '../src/server/model/stages.ts'
@@ -59,7 +60,7 @@ describe('importResume', () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true })
     ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, actor)
     const client = new FakeModelClient({ responses: [cvResponse] })
-    await importResume(ctx(client), { extractText: async () => '이력서 글' })
+    await importResume(ctx(client), null, { extractText: async () => '이력서 글' })
     const career = readJson('profile/career.json')
     expect(career.experiences).toMatchObject([{ company: '노을랩스', role: '프론트엔드 개발자', period: { start: '2023-01', end: '2025-11' } }])
     expect(career.updatedBy).toBe(actor)
@@ -72,7 +73,27 @@ describe('importResume', () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true })
     setCareerUser()
     const client = new FakeModelClient({ responses: [cvResponse] })
-    await importResume(ctx(client), { extractText: async () => '이력서 글' })
+    await importResume(ctx(client), undefined, { extractText: async () => '이력서 글' })
+    expect(readJson('profile/career.json').experiences).toEqual([])
+    expect(logs).toContain('사람이 고친 이력이 있어 덮어쓰지 않음')
+  })
+
+  it('target이 null이면 사람이 고친 career.json을 덮어쓰지 않는다', async () => {
+    // run.ts의 import-resume은 대상이 없으면 o.target(null)을 넘긴다. 대상 없는 실행은 덮어쓰면 안 된다
+    addResume({ label: '기본', date: '2026-12-01', isSource: true })
+    setCareerUser()
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    await importResume(ctx(client), null, { extractText: async () => '이력서 글' })
+    expect(readJson('profile/career.json').experiences).toEqual([])
+    expect(logs).toContain('사람이 고친 이력이 있어 덮어쓰지 않음')
+  })
+
+  it('runSingleTask(import-resume) target null: 사람이 고친 career.json이 그대로 남는다', async () => {
+    // run.ts 는 대상이 없으면 o.target(null)을 그대로 넘긴다. 대상 없는 실행은 덮어쓰면 안 된다
+    addResume({ label: '기본', date: '2026-12-01', isSource: true })
+    setCareerUser()
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    await runSingleTask(ctx(client), 'import-resume', { target: null, note: null, skills: [] })
     expect(readJson('profile/career.json').experiences).toEqual([])
     expect(logs).toContain('사람이 고친 이력이 있어 덮어쓰지 않음')
   })
@@ -81,7 +102,7 @@ describe('importResume', () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true })
     ops.setSingle(root, 'me', { name: '이름유지', stage: 'experienced', years: 0, headline: '기존 소개', skills: [] }, actor)
     const client = new FakeModelClient({ responses: [cvResponse] })
-    await importResume(ctx(client), { extractText: async () => '이력서 글' })
+    await importResume(ctx(client), null, { extractText: async () => '이력서 글' })
     const me = readJson('profile/me.json')
     expect(me).toMatchObject({ name: '이름유지', stage: 'experienced', years: 3, headline: '기존 소개', skills: ['React', 'TypeScript'] })
   })
@@ -91,30 +112,71 @@ describe('importResume', () => {
     addResume({ label: '원천', date: '2026-06-01', isSource: true, file: 'cv.md' })
     const client = new FakeModelClient({ responses: [cvResponse] })
     let asked = ''
-    await importResume(ctx(client), { extractText: async (file) => { asked = file; return '이력서 글' } })
+    await importResume(ctx(client), null, { extractText: async (file) => { asked = file; return '이력서 글' } })
     expect(asked).toContain('CV-0002/cv.md')
     expect(readJson('profile/career.json').experiences).toHaveLength(1)
   })
 
   it('isSource가 없으면 가장 최근 판을 쓴다', async () => {
     addResume({ label: '구판', date: '2026-01-01', isSource: false, file: 'old.md' })
-    addResume({ label: '최신판', date: '2026-11-01', isSource: false, file: 'new.md' })
+    const b = addResume({ label: '최신판', date: '2026-11-01', isSource: false, file: 'new.md' })
+    // 새 동작에서는 항상 기본 판이 하나 있으므로, 기본을 해제한 상태를 파일로 직접 만들어 본다
+    const j1 = readJson(`resumes/CV-0001/resume.json`)
+    writeFileSync(join(root, 'resumes', 'CV-0001', 'resume.json'), JSON.stringify({ ...j1, isSource: false }))
+    const j2 = readJson(`resumes/CV-0002/resume.json`)
+    writeFileSync(join(root, 'resumes', 'CV-0002', 'resume.json'), JSON.stringify({ ...j2, isSource: false }))
     const client = new FakeModelClient({ responses: [cvResponse] })
     let asked = ''
-    await importResume(ctx(client), { extractText: async (file) => { asked = file; return '이력서 글' } })
+    await importResume(ctx(client), null, { extractText: async (file) => { asked = file; return '이력서 글' } })
     expect(asked).toContain('CV-0002/new.md')
+  })
+
+  it('target이 있으면 그 판을 쓴다', async () => {
+    addResume({ label: '기본', date: '2026-01-01', isSource: true, file: 'old.md' })
+    addResume({ label: '다른 판', date: '2026-06-01', isSource: false, file: 'target.md' })
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    let asked = ''
+    await importResume(ctx(client), 'CV-0002', { extractText: async (file) => { asked = file; return '이력서 글' } })
+    expect(asked).toContain('CV-0002/target.md')
+    expect(readJson('profile/career.json').experiences).toHaveLength(1)
+  })
+
+  it('target이 없으면 기본 판을 쓴다', async () => {
+    addResume({ label: '구판', date: '2026-01-01', isSource: true, file: 'src.md' })
+    const b = addResume({ label: '최신판', date: '2026-11-01', isSource: false, file: 'new.md' })
+    ops.setDefaultResume(root, b, actor) // 기본 판을 최신 판으로 바꾼다
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    let asked = ''
+    await importResume(ctx(client), null, { extractText: async (file) => { asked = file; return '이력서 글' } })
+    expect(asked).toContain('CV-0002/new.md')
+  })
+
+  it('target이 없는 판을 가리키면 ValidationError', async () => {
+    addResume({ label: '기본', date: '2026-12-01', isSource: true })
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    await expect(importResume(ctx(client), 'CV-9999', { extractText: async () => '이력서 글' })).rejects.toThrow(ops.ValidationError)
+    expect(client.calls).toHaveLength(0)
+  })
+
+  it('target이 있으면 사람이 고친 이력도 덮어쓴다', async () => {
+    addResume({ label: '기본', date: '2026-12-01', isSource: true })
+    setCareerUser()
+    const client = new FakeModelClient({ responses: [cvResponse] })
+    await importResume(ctx(client), 'CV-0001', { extractText: async () => '이력서 글' })
+    expect(readJson('profile/career.json').experiences).toHaveLength(1)
+    expect(logs).not.toContain('사람이 고친 이력이 있어 덮어쓰지 않음')
   })
 
   it('이력서가 없으면 ValidationError', async () => {
     const client = new FakeModelClient({ responses: [] })
-    await expect(importResume(ctx(client), { extractText: async () => 'x' })).rejects.toThrow(ops.ValidationError)
+    await expect(importResume(ctx(client), null, { extractText: async () => 'x' })).rejects.toThrow(ops.ValidationError)
     expect(client.calls).toHaveLength(0)
   })
 
   it('지원 안 되는 형식이면 ValidationError', async () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true, file: 'cv.pdf', note: '' })
     const client = new FakeModelClient({ responses: [] })
-    await expect(importResume(ctx(client), { extractText: async () => null })).rejects.toSatisfy((e: unknown) => {
+    await expect(importResume(ctx(client), null, { extractText: async () => null })).rejects.toSatisfy((e: unknown) => {
       expect(e).toBeInstanceOf(ops.ValidationError)
       return (e as ops.ValidationError).issues.some((i) => i.message.includes('글을 뽑지 못했습니다'))
     })
@@ -134,7 +196,7 @@ describe('importResume', () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true })
     const bad = { ...cvResponse, career: { ...cvResponse.career, experiences: [{ ...cvResponse.career.experiences[0], period: { start: '2020.03', end: null } }] } }
     const client = new FakeModelClient({ responses: [bad] })
-    await expect(importResume(ctx(client), { extractText: async () => '이력서 글' })).rejects.toThrow(ModelError)
+    await expect(importResume(ctx(client), null, { extractText: async () => '이력서 글' })).rejects.toThrow(ModelError)
     expect(existsSync(join(root, 'profile', 'career.json'))).toBe(false)
   })
 
@@ -145,7 +207,7 @@ describe('importResume', () => {
       career: { ...cvResponse.career, projects: [{ name: '사이드 프로젝트', period: null, kind: 'personal', summary: '요약', achievements: [], skills: [], url: 'ftp://example.com/x' }] },
     }
     const client = new FakeModelClient({ responses: [withUrl] })
-    await importResume(ctx(client), { extractText: async () => '이력서 글' })
+    await importResume(ctx(client), null, { extractText: async () => '이력서 글' })
     expect(readJson('profile/career.json').projects[0].url).toBeNull()
   })
 
@@ -153,7 +215,7 @@ describe('importResume', () => {
     addResume({ label: '기본', date: '2026-12-01', isSource: true })
     const noName = { ...cvResponse, me: { ...cvResponse.me, name: null } }
     const client = new FakeModelClient({ responses: [noName] })
-    await importResume(ctx(client), { extractText: async () => '이력서 글' })
+    await importResume(ctx(client), null, { extractText: async () => '이력서 글' })
     expect(existsSync(join(root, 'profile', 'me.json'))).toBe(false)
     expect(logs).toContain('이력서에 이름이 없어 내 정보를 만들지 않음')
     expect(readJson('profile/career.json').experiences).toHaveLength(1)

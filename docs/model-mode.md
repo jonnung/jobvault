@@ -211,8 +211,10 @@ export type StageCtx = {
 export function step(ctx: StageCtx, s: { skill: string; phase: Phase | null; status: 'running' | 'done' | 'failed' | 'skipped'; added?: number; updated?: number; note?: string }): void
 // runId 가 있으면 ops.stepRun(root, runId, …, ctx.actor). 실패해도 던지지 않는다
 export async function runResearchStage(ctx: StageCtx, task: 'find-jobs' | 'update-jobs', phase: 'prepare' | 'work', o: { skip: string[]; ids: string[] | null }): Promise<void>
-export async function runSingleTask(ctx: StageCtx, task: 'research-company' | 'import-resume' | 'commute' | 'update-application' | 'prep-application' /* runner의 Task와 같은 값 */, o: { target: string | null; note: string | null; skills: string[] }): Promise<void>
+export async function runSingleTask(ctx: StageCtx, task: 'rescore-jobs' | 'research-company' | 'import-resume' | 'commute' | 'update-application' | 'prep-application' /* runner의 Task와 같은 값 */, o: { target: string | null; note: string | null; skills: string[] }, deps?: { commute?: …; rescore?: { ids: string[]; left: number } }): Promise<void>
 ```
+
+`rescore-jobs` 는 **실행기가 시작 시점에 고른** 공고 id 와 남은 수를 `deps.rescore` 로 받아, 공고마다 `scoreFit` 을 부른다. `deps.commute` 처럼 모델 판단 없이 대상을 정하는 단계다(`jv todo rescore-jobs` 와 같은 `rescoreTargets`).
 
 `runResearchStage` 는 할 일을 `computeTodo(root, repoRoot, task, { runId, skip: o.skip, ids: o.ids })` 로 직접 구한다(하네스 실행의 `jv todo` 와 같은 결과). `skip` 은 사용자가 로그인 안 됨으로 뺀 소스, `ids` 는 「이 회사 공고 업데이트」처럼 대상 공고를 정한 실행이다. runner 의 `startResearch` 가 받은 값을 그대로 넘긴다.
 

@@ -8,6 +8,7 @@ import { Drawer, DSection, PeekLink, DecisionStrip } from '../../components/Draw
 import { Badge, Chips } from '../../components/ui.tsx'
 import { useSave, useDebounced, SaveStatus } from '../../components/forms.tsx'
 import { ApplyOriginalButton, AppliedAsk } from '../../components/ApplyButtons.tsx'
+import { useRunAgent } from '../../components/Run.tsx'
 import { TRIAGE_OPTS, useTriage, type TriageApi } from '../../components/JobTriage.tsx'
 import { Commute } from '../../components/CommuteLazy.tsx'
 import { api } from '../../lib/api.ts'
@@ -17,6 +18,7 @@ import { daysUntil, experienceText, monthDay, monthDayTime, relativeIso } from '
 import { employmentLabel, remoteLabel, verdictText, verdictTone } from '../../lib/labels.ts'
 import { placeLine, stationAccess, routeText } from '../../lib/access.ts'
 import { fitLevel, type FitLevel } from '../../../shared/fit.ts'
+import { basisAt, fitIsStale } from '../../lib/freshness.ts'
 import type { Job, VaultState } from '../../lib/types.ts'
 
 const FIT_TONE: Record<FitLevel, 'good' | 'none' | 'warn'> = { high: 'good', mid: 'none', low: 'warn' }
@@ -35,6 +37,8 @@ export function JobDrawer({ job, state, onClose, level, triage: outer }: { job: 
   const company = state.companies[job.companyId]
   const flags = jobFlags(job)
   const changeFields = flags.isUp ? job.change!.fields : null
+  const run = useRunAgent()
+  const basis = basisAt(state)
   // 열어 보면 NEW와 UP을 끈다. 바뀐 곳은 이 창을 여는 동안 보인다
   useEffect(() => {
     if (flags.isNew || flags.isUp) void api.markViewed(job.id).catch(() => {})
@@ -70,12 +74,13 @@ export function JobDrawer({ job, state, onClose, level, triage: outer }: { job: 
         <div className="app-dhead__actions">
           <TriageControl job={job} triage={triage} showStatus={!outer} />
           <span style={{ flex: 1 }} />
+          <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => run({ task: 'rescore-jobs', ids: [job.id] })}>적합도 다시 매기기</button>
           <ApplyButton key={job.id} job={job} state={state} />
         </div>
       </header>
       <div className="ui-drawer__body app-dbody">
         <DecisionStrip label="지원 판단" cells={[
-          job.fit ? { k: '적합도', v: job.fit.score, tone: FIT_TONE[fitLevel(job.fit.score)], sub: job.fit.gaps.length ? `걸리는 점 ${job.fit.gaps.length}개` : '걸리는 점 없음' } : { k: '적합도', v: '—', sub: '아직 매기지 않음' },
+          job.fit ? { k: '적합도', v: job.fit.score, tone: FIT_TONE[fitLevel(job.fit.score)], sub: fitIsStale(job, basis) ? '지금 이력보다 먼저 매김' : job.fit.gaps.length ? `걸리는 점 ${job.fit.gaps.length}개` : '걸리는 점 없음' } : { k: '적합도', v: '—', sub: '아직 매기지 않음' },
           job.deadline.date
             ? { k: '마감', v: soon !== null && soon < 0 ? '지남' : soon === 0 ? '오늘' : `${soon}`, unit: soon !== null && soon > 0 ? '일 남음' : undefined, tone: soon !== null && soon <= 7 ? 'warn' : 'none', sub: monthDay(job.deadline.date) }
             : { k: '마감', v: job.deadline.rolling ? '상시' : '—', sub: job.deadline.rolling ? '채용 시 마감' : '적혀 있지 않음' },

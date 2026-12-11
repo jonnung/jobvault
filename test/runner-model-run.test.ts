@@ -58,7 +58,23 @@ const writeModelSettings = (model: unknown) => writeFileSync(join(root, 'setting
 // 따로 정하지만 ready 판정은 실제 settings 에서 나온다 → 유효한 model 설정이 있어야 한다
 const modelConfig = { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:8080/v1', model: 'qwen3', maxConcurrent: null, maxInflightTokens: null, requestsPerMinute: null, timeoutSec: null }
 
-const readRun = (id: string) => JSON.parse(readFileSync(join(root, 'runs', `${id}.json`), 'utf8')) as { status: string; errors: string[] }
+const readRun = (id: string) => JSON.parse(readFileSync(join(root, 'runs', `${id}.json`), 'utf8')) as { status: string; errors: string[]; steps: { note?: string }[] }
+
+let jobSeq = 0
+const addJob = () => ops.addJob(root, {
+  title: `개발자 ${++jobSeq}`,
+  companyId: 'noeul-labs',
+  companyName: '노을랩스',
+  source: { skill: 'source-wanted', site: '원티드', url: `https://www.wanted.co.kr/wd/${jobSeq}` },
+}, actor).id
+
+// 적합도가 낡은 상태를 만든다(ops.setJob은 scoredAt을 지금으로 찍으므로 파일로 직접 고친다)
+const setStaleFit = (id: string) => {
+  const path = join(root, 'jobs', `${id}.json`)
+  const job = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+  job.fit = { score: 50, reasons: ['예전 이력으로 매김'], gaps: [], scoredAt: '2020-01-01T00:00:00+09:00' }
+  writeFileSync(path, JSON.stringify(job, null, 2) + '\n')
+}
 
 // 실행 기록이 running 에서 벗어나기를 기다린다(실행은 비동기라 즉시 닫히지 않는다).
 // 파일 감시라 wall-clock 대기가 아니라 상태 변화를 기다린다
@@ -192,5 +208,32 @@ describe('startAgentRun: model', () => {
   it('모델 설정이 없으면 agent-not-ready RunError', () => {
     writeModelSettings(null)
     expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'commute', skills: [] })).toThrow(RunError)
+  })
+
+  it('다시 매길 공고가 없으면 실행을 만들지 않고 nothing-to-do', () => {
+    expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs', skills: [] })).toThrow(RunError)
+    expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs', skills: [] })).toThrow('다시 매길 공고가 없습니다')
+  })
+
+  it('rescore-jobs 는 대상마다 적합도를 다시 매기고 done 으로 닫힌다', async () => {
+    const a = addJob()
+    const b = addJob()
+    setStaleFit(a)
+    setStaleFit(b)
+    lastClient = new FakeModelClient({
+      responses: [
+        { score: 80, reasons: ['백엔드 경력이 맞는다'], gaps: [] },
+        { score: 81, reasons: ['기술이 겹친다'], gaps: ['도메인 경험 없음'] },
+      ],
+    })
+    const out = startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs', skills: [] })
+    await waitForRunClosed(out.id)
+    const run = readRun(out.id)
+    expect(run.status).toBe('done')
+    expect(run.errors).toEqual([])
+    expect(lastClient?.calls.filter((c) => c.label.includes('적합도')).map((c) => c.label)).toEqual([`적합도 ${a}`, `적합도 ${b}`])
+    const fits = [a, b].map((id) => JSON.parse(readFileSync(join(root, 'jobs', `${id}.json`), 'utf8')).fit.score)
+    expect(fits).toEqual([80, 81])
+    expect(run.steps.some((s) => s.note === '다시 매길 공고 2건')).toBe(true)
   })
 })
