@@ -5,7 +5,7 @@ import * as ops from '../../../core/ops.ts'
 import { abs, readJson } from '../../../core/store.ts'
 import { skillScript } from '../../healApproval.ts'
 import { ModelError } from '../client.ts'
-import { COMMON_RULES, clip, skillSection } from '../prompts.ts'
+import { COMMON_RULES, clip, skillSection, withoutMeta } from '../prompts.ts'
 import { type ScriptRunner, runScript } from '../scripts.ts'
 import { type StageCtx, forEachItem, step } from '../stages.ts'
 
@@ -42,9 +42,6 @@ function toPatch(out: z.infer<typeof rereadOutput>): Record<string, unknown> {
   }
   return patch
 }
-
-// 공고 파일에서 뺄 기록용(meta) 칸(fit.ts 와 같은 것)
-const META_KEYS: Record<string, true> = { schemaVersion: true, createdAt: true, updatedAt: true, updatedBy: true, runId: true, id: true }
 
 // 열린 출처마다 상세를 돌린다. detail.ts 가 있는(skillScript 를 주는) 열린 출처만. 객체로 나온 json 만 모은다.
 // 실패해도 넘어간다(하나도 못 읽으면 호출 쪽에서 빈 patch 로 다시 읽음만 표시한다)
@@ -103,8 +100,7 @@ export async function rereadJob(
     .filter((s) => s !== '')
     .join('\n\n')
 
-  const rest: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(job)) if (META_KEYS[k] === undefined) rest[k] = v
+  const rest = withoutMeta(job)
 
   const wanted = new Set<keyof z.infer<typeof rereadOutput>>()
   for (const f of item.fields) {

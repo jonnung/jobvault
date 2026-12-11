@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import * as ops from '../../../core/ops.ts'
 import { abs, readJson } from '../../../core/store.ts'
-import { COMMON_RULES, clip, skillSection } from '../prompts.ts'
+import { COMMON_RULES, clip, skillSection, withoutMeta } from '../prompts.ts'
 import { type StageCtx } from '../stages.ts'
 
 export const fitOutput = z
@@ -13,9 +13,6 @@ export const fitOutput = z
     gaps: z.array(z.string()),
   })
   .refine((o) => o.score === null || o.reasons.length > 0, '점수가 있으면 근거가 하나 이상 있어야 합니다')
-
-// 공고 파일에서 뺄 기록용(meta) 칸
-const META_KEYS: Record<string, true> = { schemaVersion: true, createdAt: true, updatedAt: true, updatedBy: true, runId: true, id: true }
 
 // 부분별 상한(합계 3만 자 안쪽). 한 부분이 길어도 다른 부분이 잘리지 않게 따로 자른다
 const LIMITS: Record<'me' | 'career' | 'preferences' | 'job', number> = { me: 3000, career: 12000, preferences: 3000, job: 12000 }
@@ -31,8 +28,7 @@ function fitMaterial(root: string, jobId: string): string {
   add('career', 'profile/career.json')
   add('preferences', 'profile/preferences.json')
   const job = readJson(abs(root, `jobs/${jobId}.json`)) as Record<string, unknown>
-  const rest: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(job)) if (META_KEYS[k] === undefined) rest[k] = v
+  const rest = withoutMeta(job)
   parts.push(`### 공고\n${clip(JSON.stringify(rest, null, 2), LIMITS.job)}`)
   return parts.join('\n\n')
 }

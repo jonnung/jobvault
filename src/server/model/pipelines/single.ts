@@ -7,17 +7,8 @@ import { z } from 'zod'
 import * as s from '../../../shared/schema/index.ts'
 import * as ops from '../../../core/ops.ts'
 import { abs, readJson } from '../../../core/store.ts'
-import { COMMON_RULES, clip, skillSection } from '../prompts.ts'
+import { COMMON_RULES, clip, skillSection, withoutMeta } from '../prompts.ts'
 import { type StageCtx } from '../stages.ts'
-
-// 파일에서 뺄 기록용(meta) 칸(fit.ts 와 같은 것)
-const META_KEYS: Record<string, true> = { schemaVersion: true, createdAt: true, updatedAt: true, updatedBy: true, runId: true, id: true }
-
-function withoutMeta(value: Record<string, unknown>): Record<string, unknown> {
-  const rest: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(value)) if (META_KEYS[k] === undefined) rest[k] = v
-  return rest
-}
 
 // 지원 기록을 규격대로 읽어온다. 규격에 맞지 않으면 ValidationError
 function loadApp(root: string, appId: string): s.Application {
@@ -45,22 +36,9 @@ function cleanList(list: string[]): string[] {
 
 // Asia/Seoul 기준 오늘 날짜(YYYY-MM-DD)와 지금 시각(ISO). 서버는 기계 로컬 시간대가 아니라 서울을 기준으로 준다
 function seoulNow(): { date: string; iso: string } {
-  const now = new Date()
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  })
-  const parts: Record<string, string> = {}
-  for (const p of fmt.formatToParts(now)) parts[p.type] = p.value
-  const date = `${parts['year']}-${parts['month']}-${parts['day']}`
-  const h = parts['hour'] === '24' ? '00' : (parts['hour'] ?? '00')
-  // 서울의 UTC 오프셋: 서울 날짜+시각을 UTC로 환산한 값과 지금 UTC의 차이(서울은 서머타임이 없어 항상 +09:00)
-  const offsetMin = Math.round((Date.parse(`${date}T${h}:${parts['minute'] ?? '00'}:${parts['second'] ?? '00'}Z`) - now.getTime()) / 60_000)
-  const sign = offsetMin >= 0 ? '+' : '-'
-  const pad = (n: number) => String(Math.abs(n)).padStart(2, '0')
-  const iso = `${date}T${h}:${parts['minute'] ?? '00'}:${parts['second'] ?? '00'}${sign}${pad(offsetMin / 60)}:${pad(offsetMin % 60)}`
-  return { date, iso }
+  // 서울은 서머타임이 없어 항상 +09:00. UTC에 9시간을 더해 서울 지역시간을 만든다
+  const local = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 19)
+  return { date: local.slice(0, 10), iso: `${local}+09:00` }
 }
 
 // ---------------------------------------------------------------- importResume
@@ -250,11 +228,8 @@ export async function importResume(ctx: StageCtx, deps?: ResumeImportDeps): Prom
 const stages = ['preparing', 'applied', 'screening', 'assignment', 'interview', 'offer', 'closed'] as const
 const resultOutcomes = ['rejected', 'withdrawn', 'offer-accepted', 'offer-declined', 'no-response'] as const
 
-// 이벤트는 Present/Null 분기로 나눈다(strict json_schema 변환에 discriminated union이 필요해서). at은 서버가 붙인다
-const eventOut = z.discriminatedUnion('present', [
-  z.strictObject({ present: z.literal(true), value: z.strictObject({ title: z.string(), note: z.string(), tone: z.enum(['neutral', 'info', 'success', 'warning', 'danger']) }) }),
-  z.strictObject({ present: z.literal(false), value: z.null() }),
-])
+// 이벤트는 없으면 null. at은 서버가 붙인다
+const eventOut = z.strictObject({ title: z.string(), note: z.string(), tone: z.enum(['neutral', 'info', 'success', 'warning', 'danger']) }).nullable()
 
 export const updateApplicationOutput = z.strictObject({
   stage: z.enum(stages).nullable(),
@@ -328,8 +303,8 @@ export async function updateApplication(ctx: StageCtx, appId: string, note: stri
   if (out.clearNext) patch.next = null
   else put('next', out.next)
   put('result', out.result)
-  if (out.event.present && out.event.value !== null) {
-    const ev = out.event.value
+  if (out.event !== null) {
+    const ev = out.event
     patch.events = [...app.events, { at: now.iso, title: ev.title.trim(), note: ev.note, tone: ev.tone }]
   }
 

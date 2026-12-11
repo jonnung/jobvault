@@ -173,7 +173,7 @@ describe('updateApplication', () => {
     const client = new FakeModelClient({ responses: [{
       stage: 'interview', stageNote: '1차 면접', appliedAt: null, channel: null, contact: null, expectedSalary: null,
       next: { what: '1차 면접', due: '2026-12-12' }, clearNext: false,
-      event: { present: true, value: { title: '1차 면접 안내를 받았다', note: '12월 12일 14:00', tone: 'info' } },
+      event: { title: '1차 면접 안내를 받았다', note: '12월 12일 14:00', tone: 'info' },
       result: null,
     }] })
     const before = Date.now()
@@ -197,7 +197,7 @@ describe('updateApplication', () => {
     const client = new FakeModelClient({ responses: [{
       stage: null, stageNote: null, appliedAt: null, channel: null, contact: null, expectedSalary: null,
       next: null, clearNext: true,
-      event: { present: false, value: null },
+      event: null,
       result: null,
     }] })
     await updateApplication(ctx(client), id, '과제 제출 완료')
@@ -209,7 +209,7 @@ describe('updateApplication', () => {
     const client = new FakeModelClient({ responses: [{
       stage: null, stageNote: null, appliedAt: '2026.12.10', channel: null, contact: null, expectedSalary: null,
       next: null, clearNext: false,
-      event: { present: false, value: null },
+      event: null,
       result: null,
     }] })
     await expect(updateApplication(ctx(client), id, '오늘 지원했어요')).rejects.toSatisfy(
@@ -223,7 +223,7 @@ describe('updateApplication', () => {
       {
         stage: 'closed', stageNote: null, appliedAt: null, channel: null, contact: null, expectedSalary: null,
         next: null, clearNext: false,
-        event: { present: true, value: { title: '탈락 안내를 받았다', note: '12월 10일 메일', tone: 'danger' } },
+        event: { title: '탈락 안내를 받았다', note: '12월 10일 메일', tone: 'danger' },
         result: { outcome: 'rejected', at: '2026-12-10', stageReached: 'screening', reason: '서류 탈락', offer: null },
       },
       { worked: ['서류 통과'], improve: ['포트폴리오 보강'], lessons: ['맞춤 자소서 쓰기'] },
@@ -242,7 +242,7 @@ describe('updateApplication', () => {
     const client = new FakeModelClient({ responses: [{
       stage: 'closed', stageNote: null, appliedAt: null, channel: null, contact: null, expectedSalary: null,
       next: null, clearNext: false,
-      event: { present: false, value: null },
+      event: null,
       result: { outcome: 'rejected', at: '2026-12-10', stageReached: 'screening', reason: '탈락', offer: null },
     }] })
     await updateApplication(ctx(client), id, '탈락했어요')
@@ -257,7 +257,7 @@ describe('updateApplication', () => {
       {
         stage: null, stageNote: null, appliedAt: null, channel: null, contact: null, expectedSalary: null,
         next: null, clearNext: false,
-        event: { present: false, value: null },
+        event: null,
         result: null,
       },
       { worked: ['면접까지 갔다'], improve: [], lessons: ['질문 준비'] },

@@ -58,3 +58,14 @@ export function clip(text: string, max: number): string {
   if (text.length <= max) return text
   return text.slice(0, max) + '…(잘림)'
 }
+
+// 파일에서 뺄 기록용(meta) 칸
+const META_KEYS = new Set(['schemaVersion', 'createdAt', 'updatedAt', 'updatedBy', 'runId', 'id'])
+
+export function withoutMeta(value: Record<string, unknown>): Record<string, unknown> {
+  const rest: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (!META_KEYS.has(k)) rest[k] = v
+  }
+  return rest
+}

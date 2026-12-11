@@ -124,7 +124,7 @@ describe('startAgentRun: model', () => {
     lastClient = new FakeModelClient({
       responses: ({}) => ({
         stage: 'interview', stageNote: '1차 면접', appliedAt: '2026-12-01', channel: null, contact: null, expectedSalary: null,
-        next: null, clearNext: true, event: { present: false, value: null }, result: null,
+        next: null, clearNext: true, event: null, result: null,
       }),
     })
     const out = startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'update-application', skills: [], target: appId, note: '면접 잡혔어요' })
