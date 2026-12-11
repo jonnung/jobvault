@@ -29,7 +29,7 @@ const addResume = (input: { label: string; date: string; isSource: boolean; file
     input.file === undefined ? null : { name: input.file, bytes: Buffer.from('임시 파일') }, actor).id
 
 const addApp = (extra?: Record<string, unknown>) =>
-  ops.addApplication(root, { companyId: 'noeul-labs', title: '프론트엔드 개발자', ...extra }, actor).id
+  ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: '프론트엔드 개발자', ...extra }, actor).id
 
 const setCareerUser = () => {
   ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, actor)

@@ -460,7 +460,7 @@ def _set_job_triage(args: dict, client: JobvaultClient) -> dict:
 
 def _upsert_application(args: dict, client: JobvaultClient) -> dict:
     patch: dict[str, Any] = {}
-    for key in ("stage", "stageNote", "appliedAt", "channel", "contact", "expectedSalary", "next"):
+    for key in ("stage", "stageNote", "appliedAt", "channel", "contact", "expectedSalary", "next", "retro", "result"):
         if key in args and args[key] is not None:
             patch[key] = args[key]
     stage = patch.get("stage")
@@ -476,6 +476,7 @@ def _upsert_application(args: dict, client: JobvaultClient) -> dict:
 
     job_id = _text(args.get("jobId")).strip()
     company_id = _text(args.get("companyId")).strip()
+    company_name = _text(args.get("companyName")).strip()
     title = _text(args.get("title")).strip()
     if job_id and (not company_id or not title):
         job = _dict(_dict(_state(client).get("jobs")).get(job_id))
@@ -483,12 +484,25 @@ def _upsert_application(args: dict, client: JobvaultClient) -> dict:
             return {"ok": False, "error": f"공고 {job_id}를 찾지 못했습니다"}
         company_id = company_id or _text(job.get("companyId"))
         title = title or _text(job.get("title"))
+    if not job_id and company_name and not company_id:
+        # 공고 없는 지원(추천, 제안): 같은 이름의 회사가 이미 있으면 그 회사를 쓴다
+        wanted = company_name.casefold()
+        companies = [c for c in _dict(_state(client).get("companies")).values() if isinstance(c, dict)]
+        found = next((c for c in companies if _text(c.get("name")).strip().casefold() == wanted), None)
+        if found is None:
+            return {
+                "ok": False,
+                "error": f"jobvault에 '{company_name}' 회사가 없습니다. 새 회사로 만들려면 companyId(영문 소문자·숫자·하이픈, 예: haneul-works)를 함께 주세요",
+            }
+        company_id = _text(found.get("id"))
     if not company_id or not title:
         raise ValueError("지원 기록에는 companyId와 title이 필요합니다(또는 jobId)")
 
     body: dict[str, Any] = {"companyId": company_id, "title": title, **patch}
     if job_id:
         body["jobId"] = job_id
+    elif company_name:
+        body["companyName"] = company_name  # 회사가 없으면 서버가 이 이름으로 만든다
     result = _dict(client.post("/api/applications", body))
     return {
         "ok": True,
@@ -718,12 +732,14 @@ SCHEMAS: dict[str, dict] = {
     ),
     "jobvault_upsert_application": _schema(
         "jobvault_upsert_application",
-        "지원 기록을 새로 만들거나(id 없이) 단계·메모·다음 일정을 바꾼다(id로). "
+        "지원 기록을 새로 만들거나(id 없이) 단계·메모·다음 일정·회고·결과를 바꾼다(id로). "
+        "공고 없이 들어간 지원(추천, 리크루터 제안)은 jobId 없이 companyName과 title로 만든다. "
         + WRITE_NOTE,
         {
             "id": {"type": "string", "description": "바꿀 지원 id(예: A-0001). 없으면 새로 만든다"},
             "jobId": {"type": "string", "description": "지원할 공고 id(새로 만들 때)"},
-            "companyId": {"type": "string", "description": "회사 id(새로 만들 때, jobId가 있으면 생략 가능)"},
+            "companyId": {"type": "string", "description": "회사 id(새로 만들 때, jobId가 있으면 생략 가능). jobvault에 없는 회사면 companyName과 함께 영문 소문자·숫자·하이픈으로 새로 정한다"},
+            "companyName": {"type": "string", "description": "회사 이름(공고 없는 지원을 만들 때). 같은 이름의 회사가 있으면 그 회사를 쓰고, 없으면 companyId와 함께 주어 새로 만든다"},
             "title": {"type": "string", "description": "공고 제목(새로 만들 때, jobId가 있으면 생략 가능)"},
             "stage": {"type": "string", "enum": list(STAGES), "description": "지원 단계"},
             "stageNote": {"type": "string", "description": "단계에 덧붙일 말(2차 면접 등)"},
@@ -739,6 +755,30 @@ SCHEMAS: dict[str, dict] = {
                     "due": {"type": "string", "description": "기한(YYYY-MM-DD)"},
                 },
                 "required": ["what"],
+                "additionalProperties": False,
+            },
+            "retro": {
+                "type": "object",
+                "description": "회고(은우와 대화로 정리한 것). 주면 통째로 바뀐다",
+                "properties": {
+                    "worked": {"type": "array", "items": {"type": "string"}, "description": "잘된 점"},
+                    "improve": {"type": "array", "items": {"type": "string"}, "description": "아쉬운 점"},
+                    "lessons": {"type": "array", "items": {"type": "string"}, "description": "다음에 가져갈 것"},
+                },
+                "required": ["worked", "improve", "lessons"],
+                "additionalProperties": False,
+            },
+            "result": {
+                "type": "object",
+                "description": "결과(끝난 지원). 오퍼 수락이 아니면 stage를 closed로 함께 바꾼다",
+                "properties": {
+                    "outcome": {"type": "string", "enum": ["rejected", "withdrawn", "offer-accepted", "offer-declined", "no-response"], "description": "결과"},
+                    "at": {"type": "string", "description": "결과가 난 날(YYYY-MM-DD)"},
+                    "stageReached": {"type": "string", "enum": list(STAGES), "description": "어디까지 갔나"},
+                    "reason": {"type": "string", "description": "이유(아는 만큼)"},
+                    "offer": {"type": ["string", "null"], "description": "오퍼 내용(없으면 null)"},
+                },
+                "required": ["outcome", "at", "stageReached", "reason", "offer"],
                 "additionalProperties": False,
             },
         },

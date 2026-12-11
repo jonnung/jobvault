@@ -63,7 +63,7 @@ describe('mergeJobs', () => {
     ops.addJob(root, wanted(1, '프론트엔드 개발자'), by)
     ops.addJob(root, { title: 'Frontend Engineer', companyId: 'noeul-labs', source: { skill: 'source-saramin', site: '사람인', url: 'https://saramin.co.kr/x?rec_idx=1' } }, by)
     ops.setJob(root, 'J-0002', { triage: 'interested', note: '사람인 쪽 메모' }, by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: 'Frontend Engineer', jobId: 'J-0002' }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: 'Frontend Engineer', jobId: 'J-0002' }, by)
     ops.mergeJobs(root, 'J-0001', 'J-0002', by)
     const keep = read('jobs/J-0001.json')
     expect(keep.sources).toHaveLength(2)
@@ -114,7 +114,7 @@ describe('check', () => {
 
   it('지원 상태 규칙: 끝났는데 결과가 없거나, 지원했는데 지원일이 없으면 오류', () => {
     ops.addJob(root, wanted(1), by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: '프론트엔드 개발자' }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: '프론트엔드 개발자' }, by)
     expect(() => ops.setApplication(root, id, { stage: 'applied' }, by)).not.toThrow() // 규격 자체는 맞다
     const msgs = check(root).issues.map((i) => i.message)
     expect(msgs).toContain('지원한 뒤 단계인데 지원일이 없습니다')
@@ -132,7 +132,7 @@ describe('check', () => {
 
   it('낸 서류 사본이 폴더에 없으면 오류, 있으면 통과', () => {
     ops.addJob(root, wanted(1), by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: '프론트엔드 개발자' }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: '프론트엔드 개발자' }, by)
     ops.setApplication(root, id, { stage: 'applied', appliedAt: '2026-12-01', documents: [{ kind: 'resume', label: '기본 이력서', resumeId: null, file: 'resume.pdf', submittedAt: '2026-12-01' }] }, by)
     expect(check(root).issues.map((i) => i.path)).toContain('documents.0.file')
     mkdirSync(join(root, 'applications', id), { recursive: true })
@@ -150,7 +150,7 @@ describe('check: 이력서', () => {
     const t = '2026-12-05T09:00:00+09:00'
     writeFileSync(join(root, 'resumes', 'CV-0001', 'resume.json'), JSON.stringify({ schemaVersion: 1, createdAt: t, updatedAt: t, updatedBy: 'user', id: 'CV-0001', label: '기본', date: '2026-12-01', isSource: true, file: 'cv.pdf', note: '' }))
     ops.addJob(root, wanted(1), by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: 'x', documents: [{ kind: 'resume', label: '기본', resumeId: 'CV-0001', file: null, submittedAt: '2026-12-01' }] }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: 'x', documents: [{ kind: 'resume', label: '기본', resumeId: 'CV-0001', file: null, submittedAt: '2026-12-01' }] }, by)
     expect(check(root).issues.filter((i) => i.level === 'error' && i.file === `applications/${id}.json`)).toEqual([])
   })
 })
@@ -227,20 +227,20 @@ describe('한 번에 30건', () => {
 describe('낸 이력서', () => {
   it('처음 지원함이 될 때 올린 판이 하나뿐이면 그 판을 붙이고, 여럿이면 붙이지 않는다', () => {
     const cv = ops.addResume(root, { label: '기본 이력서', date: '2026-12-01', isSource: true, note: '' }, { name: 'cv.pdf', bytes: new Uint8Array([1, 2]) }, by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: '하나뿐' }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: '하나뿐' }, by)
     ops.setApplication(root, id, { stage: 'applied', appliedAt: '2026-12-06' }, by)
     const a = JSON.parse(readFileSync(join(root, 'applications', `${id}.json`), 'utf8'))
     expect(a.documents).toMatchObject([{ kind: 'resume', resumeId: cv.id, submittedAt: '2026-12-06' }])
 
     ops.addResume(root, { label: '맞춤 판', date: '2026-12-02', isSource: false, note: '' }, null, by)
-    const two = ops.addApplication(root, { companyId: 'noeul-labs', title: '둘' }, by)
+    const two = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: '둘' }, by)
     ops.setApplication(root, two.id, { stage: 'applied', appliedAt: '2026-12-06' }, by)
     expect(JSON.parse(readFileSync(join(root, 'applications', `${two.id}.json`), 'utf8')).documents).toEqual([])
   })
 
   it('잘못 붙인 서류를 빼면 목록에서 빠지고 사본은 _removed 로 옮겨진다', () => {
     const cv = ops.addResume(root, { label: '기본 이력서', date: '2026-12-01', isSource: true, note: '' }, { name: 'cv.pdf', bytes: new Uint8Array([1]) }, by)
-    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', title: 'x' }, by)
+    const { id } = ops.addApplication(root, { companyId: 'noeul-labs', companyName: '노을랩스', title: 'x' }, by)
     ops.attachResume(root, id, cv.id, '2026-12-06', by)
     const before = JSON.parse(readFileSync(join(root, 'applications', `${id}.json`), 'utf8'))
     ops.removeAppDocument(root, id, 0, by)
