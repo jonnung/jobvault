@@ -18,7 +18,7 @@ import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, Run
 import { approveLocalSkill, revokeLocalSkill, localOverrides, trustedSkill, ApprovalMismatch } from './healApproval.ts'
 import { resolveModelConfig, readModelSettings, DEFAULTS } from './model/config.ts'
 import { readKey, hasKey, writeKey } from './model/keys.ts'
-import { listModels } from './model/models.ts'
+import { listModels, modelListErrorText } from './model/models.ts'
 import { limiterFor } from './model/limiter.ts'
 import { ModelError } from './model/client.ts'
 import { openModel } from './model/factory.ts'
@@ -342,7 +342,7 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
       const models = await listModels(b.provider, baseUrl, key)
       return c.json({ ok: true, models })
     } catch (e) {
-      const text = e instanceof Error ? e.message : String(e)
+      const text = modelListErrorText(e)
       const error = key !== null ? text.split(key).join('***') : text
       return c.json({ ok: false, error })
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { listModels } from '../src/server/model/models.ts'
+import { listModels, modelListErrorText } from '../src/server/model/models.ts'
 
 // 요청을 기록하는 가짜 fetch. responses 는 순서대로 돌려준다(Response 또는 Error 던지기).
 function fakeFetch(responses: (Response | Error)[]) {
@@ -105,5 +105,32 @@ describe('anthropic', () => {
     const { fetch, captured } = anthropicModels(['claude-a'])
     await listModels('anthropic', 'https://api.anthropic.com', null, { fetch })
     expect(captured[0]!.headers.get('authorization')).toBeNull()
+  })
+})
+
+describe('modelListErrorText', () => {
+  it('HTTP 401 이면 키 안내 글', () => {
+    expect(modelListErrorText(new Error('HTTP 401'))).toBe('키가 없거나 맞지 않습니다. API 키 칸에 키를 저장해 주세요')
+  })
+
+  it('HTTP 403 이면 키 안내 글', () => {
+    expect(modelListErrorText(new Error('HTTP 403'))).toBe('키가 없거나 맞지 않습니다. API 키 칸에 키를 저장해 주세요')
+  })
+
+  it('HTTP 500 이면 원래 글', () => {
+    expect(modelListErrorText(new Error('HTTP 500'))).toBe('HTTP 500')
+  })
+
+  it('Anthropic 경로가 401 을 받으면 키 안내 글', async () => {
+    const fetchImpl: typeof fetch = async () =>
+      new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }), { status: 401, headers: { 'content-type': 'application/json' } })
+    let thrown: unknown
+    try {
+      await listModels('anthropic', 'https://api.anthropic.com', 'sk-ant-test', { fetch: fetchImpl })
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).toBeDefined()
+    expect(modelListErrorText(thrown)).toBe('키가 없거나 맞지 않습니다. API 키 칸에 키를 저장해 주세요')
   })
 })

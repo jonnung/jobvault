@@ -280,7 +280,7 @@ export async function runSingleTask(ctx: StageCtx, task: 'research-company' | 'i
 | GET | `/api/model` | `{ config: ModelConfig \| null, keySet: boolean, limiter: state \| null }`. 키 값은 돌려주지 않는다 |
 | PUT | `/api/model/key` | 본문 `{ provider, key: string \| null }`. `writeKey`. 응답 `{ ok: true, keySet }` |
 | POST | `/api/model/test` | 작은 `callJson`(`{ ok: boolean }` 스키마)을 보내 `{ ok, ms, error? }`. 실행 기록을 만들지 않는다 |
-| POST | `/api/model/models` | 본문 `{ provider, baseUrl: string \| null }`. 공급자의 모델 목록을 받는다(openai 호환·OpenAI 는 `GET {baseUrl}/models`, Anthropic 은 `models.list()`). 성공 `{ ok: true, models }`, 실패 `{ ok: false, error }`(키 값은 `***` 로 가림). 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 400 |
+| POST | `/api/model/models` | 본문 `{ provider, baseUrl: string \| null }`. 공급자의 모델 목록을 받는다(openai 호환·OpenAI 는 `GET {baseUrl}/models`, Anthropic 은 `models.list()`). 성공 `{ ok: true, models }`, 실패 `{ ok: false, error }`(키 값은 `***` 로 가림). 401·403 이면 키 안내 글. 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 400 |
 
 설정 저장은 지금처럼 settings 저장 경로가 `model` 필드를 함께 받는다.
 

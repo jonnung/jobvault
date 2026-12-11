@@ -4,6 +4,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { Provider } from './config.ts'
 
 const TIMEOUT_MS = 15_000
+const KEY_HINT = '키가 없거나 맞지 않습니다. API 키 칸에 키를 저장해 주세요'
 
 // openai 공급자는 대화용이 아닌 모델(embedding, tts 등)을 목록에서 뺀다
 const NON_CHAT = ['embedding', 'tts', 'whisper', 'dall-e', 'moderation', 'audio', 'realtime', 'transcribe', 'image']
@@ -38,4 +39,16 @@ export async function listModels(provider: Provider, baseUrl: string, key: strin
   const ids = Array.isArray(data.data) ? data.data.map((m) => m.id).filter((id): id is string => typeof id === 'string') : []
   if (provider === 'openai') return ids.filter((id) => !NON_CHAT.some((w) => id.includes(w))).sort()
   return ids.sort()
+}
+
+// 모델 목록 받기 오류를 사용자에게 보여 줄 글로 바꾼다. 키 문제(401·403)면 알아듣게 안내한다.
+export function modelListErrorText(e: unknown): string {
+  let status: number | undefined
+  if (e instanceof Anthropic.APIError) status = e.status
+  else if (e instanceof Error) {
+    const m = e.message.match(/^HTTP (\d+)$/)
+    if (m) status = Number(m[1])
+  }
+  if (status === 401 || status === 403) return KEY_HINT
+  return e instanceof Error ? e.message : String(e)
 }

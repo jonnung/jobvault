@@ -131,6 +131,19 @@ export function ModelSettings({ state }: { state: VaultState }) {
         {draft.provider === 'openai-compatible' ? (
           <TextInput label="서버 주소" value={draft.baseUrl} onChange={changeBaseUrl} placeholder="http://localhost:8080/v1" />
         ) : null}
+        <Field label="API 키" help={draft.provider === 'openai-compatible' ? '서버가 키를 요구할 때만 넣습니다' : undefined}>
+          {() => (
+            <div className="app-toolbar">
+              <input className="ui-input app-model__key" type="password" autoComplete="off" value={keyInput}
+                aria-label="API 키" placeholder={keyForProvider && info.keySet ? '저장된 키 있음' : ''}
+                onChange={(e) => { setKeyInput(e.target.value); setKeyStatus('idle') }} />
+              <button type="button" className="ui-btn" disabled={keyInput.trim() === ''} onClick={saveKey}>키 저장</button>
+              {keyForProvider && info?.keySet ? <button type="button" className="ui-btn ui-btn--ghost" onClick={clearKey}>키 지우기</button> : null}
+              {keyForProvider && info?.keySet ? <Badge tone="success">키 저장됨</Badge> : null}
+              {keyStatus === 'saved' ? <span className="app-saved" role="status">저장됨</span> : null}
+            </div>
+          )}
+        </Field>
         {modelList.state === 'ok' ? (
           <Field label="모델 이름">
             {(id) => {
@@ -176,21 +189,6 @@ export function ModelSettings({ state }: { state: VaultState }) {
         ) : null}
         <SaveStatus state={save.state} />
         {limiter ? <span className="app-muted">동시 {limiter.active}/{limiter.limit}, 대기 {limiter.queued}</span> : null}
-      </div>
-      <div className="app-model__grid">
-        <Field label="API 키" help={draft.provider === 'openai-compatible' ? '로컬·호환 서버는 키가 없어도 됩니다' : undefined}>
-          {() => (
-            <div className="app-toolbar">
-              <input className="ui-input app-model__key" type="password" autoComplete="off" value={keyInput}
-                aria-label="API 키" placeholder={keyForProvider && info.keySet ? '저장된 키 있음' : ''}
-                onChange={(e) => { setKeyInput(e.target.value); setKeyStatus('idle') }} />
-              <button type="button" className="ui-btn" disabled={keyInput.trim() === ''} onClick={saveKey}>키 저장</button>
-              {keyForProvider && info?.keySet ? <button type="button" className="ui-btn ui-btn--ghost" onClick={clearKey}>키 지우기</button> : null}
-              {keyForProvider && info?.keySet ? <Badge tone="success">키 저장됨</Badge> : null}
-              {keyStatus === 'saved' ? <span className="app-saved" role="status">저장됨</span> : null}
-            </div>
-          )}
-        </Field>
       </div>
       <div className="app-toolbar">
         <button type="button" className="ui-btn" disabled={test.state === 'testing' || info?.config === null} onClick={runTest}>연결 시험</button>
