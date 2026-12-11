@@ -466,7 +466,23 @@ export function finishRun(root: string, id: string, status: s.Run['status'], err
     const path = abs(root, `runs/${validate(s.runId, id, '실행 id')}.json`)
     if (!existsSync(path)) throw new ValidationError('실행', [{ path: 'id', message: `실행 ${id}가 없습니다` }])
     const run = validate(s.run, readJson(path), `runs/${id}.json`)
-    const next = touch({ ...run, status, finishedAt: nowIso(), errors: [...run.errors, ...errors] }, by)
+    let final = status
+    let extra = errors
+    // 이력서 가져오기(import-resume)를 done으로 닫으려면 실제로 이력이 저장됐어야 한다.
+    // career.json 또는 me.json 중 하나라도 이번 실행 시작 시각 이상으로 갱신됐으면 성공이다(같은 초 동률은 포함)
+    if (run.task === 'import-resume' && status === 'done') {
+      const changed = ['career', 'me'].some((name) => {
+        const p = abs(root, `profile/${name}.json`)
+        if (!existsSync(p)) return false
+        const doc = readJson(p) as { updatedAt?: string }
+        return doc.updatedAt !== undefined && Date.parse(doc.updatedAt) >= Date.parse(run.startedAt)
+      })
+      if (!changed) {
+        final = 'failed'
+        extra = [...errors, '이력을 저장하지 못했습니다(career.json이 이번 실행에서 바뀌지 않았습니다)']
+      }
+    }
+    const next = touch({ ...run, status: final, finishedAt: nowIso(), errors: [...run.errors, ...extra] }, by)
     writeJsonAtomic(path, validate(s.run, next, '실행'))
   })
 }

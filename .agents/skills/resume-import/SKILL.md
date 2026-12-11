@@ -20,13 +20,13 @@ jobvault:
    - `projects`: 개인, 팀, 학교, 오픈 소스 프로젝트
    - `education`, `certifications`
 4. 이미 `career.json`이 있으면 덮어쓰기 전에 다른 점을 확인한다. 사람이 고친 흔적(`updatedBy: user`)이 있으면 바꾸지 말고 사용자에게 무엇이 다른지 알린다(버튼 실행이면 실행 기록에 남긴다). 대상을 받은 실행은 사용자가 그 판으로 다시 채우기를 고른 것이므로 사람이 고친 이력도 덮어쓴다.
-5. 저장: 전체를 JSON으로 만들어 `jv`로 쓴다. 메타 필드는 빼고 내용만 준다.
+5. 저장: 전체를 JSON으로 만들어 `jv`로 쓴다. 메타 필드는 빼고 내용만 준다. JSON 입력 파일은 저장소 루트의 `.cache/agent-input/`에만 쓴다(버튼 실행의 쓰기 권한은 그 자리뿐이다).
 
 ```bash
-pnpm -s jv profile set career --file /tmp/career.json
+pnpm -s jv profile set career --file .cache/agent-input/resume-import-career.json
 ```
 
-6. `me.json`을 채운다(`jv profile set me`).
+6. `me.json`을 채운다. 같은 방식으로 `.cache/agent-input/resume-import-me.json`에 쓰고 `jv profile set me --file`로 넘긴다. 대화 실행에서도 같은 자리를 쓴다.
    - `me.json`이 없으면(처음 설정에서 이력서부터 올린 경우) 이력서로 새로 만든다.
      - `name`: 이력서에 적힌 이름.
      - `stage`: 경력이 없으면 `new`, 경력이 있고 마지막 경력이 끝난 지 1년이 넘었으면 `returning`, 그 밖에는 `experienced`.

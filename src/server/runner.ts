@@ -224,6 +224,7 @@ export const CLAUDE_TOOL_GUIDE = [
   '- 파일 읽기는 Read, 파일 찾기는 Glob, 내용 찾기는 Grep 도구로 한다. 저장소 폴더와 데이터 폴더만 읽힌다.',
   '- Bash는 pnpm -s jv, pnpm -s check, node scripts/*.ts, node .agents/skills/<스킬>/scripts/*.ts, echo 만 허용된다.',
   '- cat, sed, head, ls, grep, find, cp, mv 같은 셸 명령과 ; && | for 로 이은 명령은 거절된다. 쓰지 않는다.',
+  '- 큰 JSON 입력은 .cache/agent-input/ 에만 쓰고 pnpm -s jv … --file 로 넘긴다.',
 ].join('\n')
 
 export function claudePermissions(root: string, task: string): { allowed: string[]; disallowed: string[] } {
@@ -235,12 +236,12 @@ export function claudePermissions(root: string, task: string): { allowed: string
       'Bash(node scripts/research.ts:*)', 'Bash(node scripts/collect.ts:*)', 'Bash(node scripts/refresh.ts:*)', 'Bash(node scripts/commute.ts:*)', 'Bash(node scripts/heal.ts:*)',
       'Bash(pnpm -s jv:*)', 'Bash(pnpm jv:*)', 'Bash(pnpm -s check:*)', 'Bash(pnpm check:*)',
       'Bash(node .agents/skills/*)', ...READERS.map((f) => `Bash(node ${f}:*)`), 'Bash(echo:*)',
-      'Write(.agents/skills.local/**)', 'Edit(.agents/skills.local/**)',
+      'Write(.agents/skills.local/**)', 'Edit(.agents/skills.local/**)', 'Write(.cache/agent-input/**)',
     ],
     disallowed: [
       'Write(data/**)', 'Edit(data/**)', `Write(/${root}/**)`, `Edit(/${root}/**)`,
       // 허용 목록에 없어도 다시 막아 둔다(설정 파일의 허용과 겹쳐도 거절이 이긴다)
-      'Bash(node .agents/skills.local/*)', 'Bash(ego-browser nodejs:*)', 'Bash(node *..*)', 'Bash(cp:*)', 'Bash(mv:*)', 'Bash(cat:*)',
+      'Bash(node .agents/skills.local/*)', 'Bash(node .cache/*)', 'Bash(ego-browser nodejs:*)', 'Bash(node *..*)', 'Bash(cp:*)', 'Bash(mv:*)', 'Bash(cat:*)',
     ],
   }
 }
@@ -271,9 +272,11 @@ export function commandFor(agent: AgentId, prompt: string, repoRoot: string, roo
   // 저장소 폴더를 작업 폴더로 두면 저장소 전체(원본 스킬, scripts/, src/)가 쓰기 가능해진다
   const local = join(repoRoot, '.agents', 'skills.local')
   mkdirSync(local, { recursive: true })
+  const agentInput = join(repoRoot, '.cache', 'agent-input')
+  mkdirSync(agentInput, { recursive: true })
   return {
     bin: 'codex',
-    args: ['exec', '--json', '--skip-git-repo-check', '-C', root, '--add-dir', local, '-s', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true', prompt],
+    args: ['exec', '--json', '--skip-git-repo-check', '-C', root, '--add-dir', local, '--add-dir', agentInput, '-s', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true', prompt],
   }
 }
 

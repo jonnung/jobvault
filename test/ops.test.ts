@@ -166,6 +166,35 @@ describe('run', () => {
   })
 })
 
+describe('finishRun: 이력서 가져오기 검증', () => {
+  it('import-resume 실행을 done으로 닫으려 했지만 이력이 그대로면 failed로 남긴다', () => {
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('failed')
+    expect(run.errors.some((e: string) => e.includes('이력을 저장하지 못했습니다'))).toBe(true)
+  })
+
+  it('실행 시작 뒤에 career.json이 바뀌었으면 done으로 닫는다', () => {
+    // setSingle 은 실행 전에 쓰고, finishRun 검사 전에 다시 쓴다: updatedAt 은 실행 id와 같은 초라
+    // '>' 비교가 동률을 놓친다(새로 쓴 파일이 검사보다 먼저 읽히면 실패한다)
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, by)
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, by)
+    ops.setSingle(root, 'career', { experiences: [{ company: '노을랩스', role: '프론트엔드 개발자', period: { start: '2023-01', end: null }, employment: 'full-time', summary: 'React 서비스 개발', achievements: [], skills: [] }], projects: [], education: [], certifications: [] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('done')
+    expect(run.errors).toEqual([])
+  })
+
+  it('다른 작업은 이력 검증을 거치지 않는다', () => {
+    const { id } = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'find-jobs', skills: ['source-wanted'] }, by)
+    ops.finishRun(root, id, 'done', [], by)
+    const run = read(`runs/${id}.json`)
+    expect(run.status).toBe('done')
+  })
+})
+
 describe('주요 업무(duties)와 전형(hiring)', () => {
   it('새로 더한 공고는 주요 업무와 전형을 갖고, 칸이 생기기 전 공고(null)는 공고 업데이트가 다시 읽어 채운다', async () => {
     const { computeTodo } = await import('../src/core/todo.ts')
