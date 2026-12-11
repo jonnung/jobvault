@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator
 
 from . import client as _client
 from . import digest, tools
+from . import version as _version
 
 logger = logging.getLogger(__name__)
 
@@ -605,6 +606,8 @@ def register(ctx) -> None:
     if profile is not None and profile != _agent_profile():
         logger.debug("jobvault: %s 프로필에는 도구·훅을 등록하지 않는다", profile)
         return
+    loaded = _version.loaded()
+    logger.info("jobvault plugin %s (%s) loaded", loaded["version"], loaded["commit"])
     _stop_watchers()
     _PLUGIN["ctx"] = ctx
     for name, schema in tools.SCHEMAS.items():

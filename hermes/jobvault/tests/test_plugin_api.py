@@ -168,3 +168,23 @@ def test_blocking_calls_run_in_threadpool(api, monkeypatch):
     monkeypatch.setattr(module._client.JobvaultClient, "get", spy)
     assert api.get(f"{PREFIX}/state").status_code == 200
     assert seen and all(t != main for t in seen)
+
+
+def test_health_carries_plugin_version_up_or_down(api, dead_url, monkeypatch):
+    up = api.get(f"{PREFIX}/health").json()
+    plugin = up["plugin"]
+    assert plugin["version"] and plugin["stale"] is False and plugin["loadedAt"]
+    assert plugin["disk"]["version"] == plugin["version"]
+
+    monkeypatch.setenv("JOBVAULT_URL", dead_url)
+    down = api.get(f"{PREFIX}/health").json()
+    assert down["ok"] is False and down["plugin"]["version"] == plugin["version"]
+
+
+def test_health_plugin_stale_when_disk_differs(api, monkeypatch):
+    import sys
+
+    module = sys.modules["hermes_dashboard_plugin_jobvault"]
+    monkeypatch.setattr(module._version, "disk", lambda package_dir=None: {"version": "99.0.0", "commit": None})
+    plugin = api.get(f"{PREFIX}/health").json()["plugin"]
+    assert plugin["stale"] is True and plugin["disk"] == {"version": "99.0.0", "commit": None}

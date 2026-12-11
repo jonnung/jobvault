@@ -86,6 +86,12 @@ hermes/jobvault/
 └── tests/
 ```
 
+## 버전 관리
+
+- 플러그인(`hermes/jobvault/`)을 바꾸는 PR은 `plugin.yaml`의 `version`을 올린다(semver: 동작·설정 추가는 minor, 버그 수정은 patch).
+- 배포 뒤에는 Desktop 머리의 `v0.2.0 · 44813c2`(commit은 플러그인 폴더의 마지막 커밋)나 gateway 로그의 `jobvault plugin <ver> (<commit>) loaded`로 게이트웨이가 불러온 판을 확인한다. `hermes plugins list`는 디스크의 `plugin.yaml` 값만 보여 주므로 로드된 판의 증거가 아니다.
+- 디스크 판과 로드된 판이 다르면 Desktop 머리에 「게이트웨이 재시작 필요」 배지가 뜬다. 그때는 `hermes gateway restart`.
+
 ## 알려진 제약
 
 - **모든 에이전트에 켜 둬야 Desktop 화면이 늘 열린다.** `ctx.rest`에는 에이전트를 고르는 옵션이 없고, Desktop은 창의 활성 에이전트(Bot Chat의 에이전트가 아니다)로 보낸다. 켜지 않은 에이전트가 활성이면 안내 화면이 뜬다.

@@ -20,6 +20,7 @@ hermes/
 ├── README.md                 설치·켜기·개발 방법(사용자용)
 └── jobvault/                 ← 플러그인 패키지 루트 (설치 대상)
     ├── plugin.yaml
+    ├── version.py            로드된 판·디스크 판(표준 라이브러리만)
     ├── __init__.py           register(ctx): 도구, pre_llm_call 훅, 실행 감시
     ├── client.py             jobvault HTTP 클라이언트(공용)
     ├── digest.py             상태 요약·변화 감지(순수 함수)
@@ -102,7 +103,7 @@ hermes/
 
 | 플러그인 경로 | jobvault |
 |---|---|
-| `GET /health` | `GET /api/health` → `{ok:true, ...}`; 꺼져 있으면 `{ok:false, error}` (HTTP 200) |
+| `GET /health` | `GET /api/health` → `{ok:true, ..., plugin}`; 꺼져 있으면 `{ok:false, error, plugin}` (HTTP 200) |
 | `GET /state` | `GET /api/state` |
 | `GET /overview` | 도구 `jobvault_overview`와 같은 요약(공용 함수) |
 | `GET /todo?task=` | `GET /api/todo` |
@@ -115,6 +116,7 @@ hermes/
 | `PATCH /applications/{id}` | `PATCH /api/applications/:id` |
 | `GET /companies/{id}/icon` | `GET /api/companies/:id/icon` (바이트·content-type 그대로) |
 
+- `/health`의 `plugin`: `{version, commit, loadedAt, disk:{version, commit}, stale}`. `version.py`가 처음 import될 때 `plugin.yaml`의 `version`과 패키지 폴더(심링크를 푼 경로)를 마지막으로 바꾼 커밋(`git log -1 --format=%h -- .`, 플러그인 폴더의 마지막 커밋이라 jobvault 본체 커밋만 받아서는 바뀌지 않는다)을 잡아 "로드된 판"으로 고정하고, `disk`는 요청마다 다시 읽는다(git이 없거나 실패하면 null). `stale`은 version이나 commit이 다를 때 true이고 한쪽이 null이면 그 칸은 비교하지 않는다. 백엔드는 게이트웨이 웹 서버 프로세스가 `plugin_api.py`를 따로 불러온 것이라 이 값은 "백엔드가 로드한 판"이다. `register`(체이스 프로필, 로그 `jobvault plugin <ver> (<commit>) loaded`)와 같은 게이트웨이 재시작 주기로 바뀌므로 대표값으로 쓴다. `plugins.isolation: host`로 `register`가 자식 프로세스에서 돌면 두 값이 어긋날 수 있다.
 - id 경로 인자는 `^[A-Za-z0-9][A-Za-z0-9._-]*$`만 허용.
 - jobvault의 상태 코드와 JSON을 그대로 돌려준다. 꺼져 있으면 503 `{ok:false, error}`.
 - 블로킹 HTTP는 `run_in_threadpool`로 감싼다.
@@ -124,6 +126,9 @@ hermes/
 디스크 플러그인 규칙: JSX 금지(`jsx`/`jsxs`), import는 `@hermes/plugin-sdk`·`react`·`react/jsx-runtime`만, 색은 `var(--ui-*)` 테마 변수만, 타이머·리스너는 `ctx.setInterval`/`ctx.addEventListener`. 기준 문서: `~/.hermes/hermes-agent/website/docs/developer-guide/desktop-plugin-sdk.md`, `skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md`, SDK export 정본 `apps/desktop/src/sdk/index.ts`, 참고 구현 `apps/desktop/src/plugins/kanban/`.
 
 jobvault 웹 화면을 옮기지 않는다. **Hermes에 맞게 다시 설계한다**: 앱 UI 키트(Button, Badge, Tabs, ScrollArea, EmptyState, StatusDot 등)와 앱 토큰으로, 앱의 다른 화면과 같은 밀도·톤.
+
+### 판 표시
+머리의 연결 상태 옆에 `v0.2.0 · 44813c2`를 작게 보이고, `/health`의 `plugin.stale`이면 Badge(warn) 「게이트웨이 재시작 필요」를 더한다. 툴팁에 로드 시각과 디스크 판을 적는다. 60초마다 `/health`를 다시 읽는다.
 
 ### 기여 영역
 - **페이지** `ROUTES_AREA` `/jobvault` + **레일 버튼** `SIDEBAR_NAV_AREA` (label `jobvault`, codicon `briefcase`). 페이지 안 탭 셋:
