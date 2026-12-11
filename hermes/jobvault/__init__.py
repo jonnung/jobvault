@@ -32,7 +32,7 @@ TOOLSET = "jobvault"
 AGENT_PROFILE = "chase"  # 도구·훅·스킬을 받는 에이전트. JOBVAULT_AGENT_PROFILE로 바꾼다
 
 HOOK_TIMEOUT = 1.0  # pre_llm_call의 상태 조회 제한(초). 턴을 막지 않는다
-WATCH_INTERVAL = 30.0  # 실행 감시 간격(초)
+WATCH_INTERVAL = 300.0  # 실행 감시 간격(초). 조사는 수 분~수십 분 걸려 5분이면 충분하다
 WATCH_MAX_AGE = 6 * 3600  # 체이스가 시작한 실행이 이보다 오래 안 끝나면 세션 알림 대상에서 뺀다(초)
 WATCH_GRACE = 120.0  # 시작한 실행이 서버 상태에 아직 안 보여도 이 시간은 기다린다(초). /api/state는 fs.watch 캐시라 늦다
 WATCH_CATCHUP = 24 * 3600  # 게이트웨이가 꺼진 사이 끝난 실행은 시작이 이 안이면 한 번 알린다(초)
@@ -172,7 +172,7 @@ def _pre_llm_call(session_id: str = "", **_: Any) -> dict | None:
 
 # ---------------------------------------------------------------- 실행 감시
 #
-# 상시 감시: 게이트웨이가 체이스 프로필을 올리면(register) 스레드 하나가 30초마다 `/api/state`의 runs를 본다.
+# 상시 감시: 게이트웨이가 체이스 프로필을 올리면(register) 스레드 하나가 5분마다 `/api/state`의 runs를 본다.
 # 누가 시작했든 실행이 끝나면(done·failed·check-failed. stopped는 제외) 체이스의 홈 채널로 알린다.
 # `watch.json`은 체이스 도구(jobvault_start_run)로 시작한 실행의 "어느 세션에 알릴지"만 담는다. 감시 대상을 정하지 않는다.
 
