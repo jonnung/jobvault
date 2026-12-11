@@ -14,8 +14,14 @@ import { parseCareerInput, checkCareerSite } from './careers.ts'
 import { computeTodo } from '../core/todo.ts'
 import { siteIcon } from './icons.ts'
 import { measureCommuteDetail, measuringCompanies } from './commute.ts'
-import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS } from './runner.ts'
+import { startResearch, detectBrowser, detectAgents, startAgentRun, stopRun, RunError, enabledSkills, checkLogin, openLoginPage, TASKS, AGENT_IDS, invalidateAgents } from './runner.ts'
 import { approveLocalSkill, revokeLocalSkill, localOverrides, trustedSkill, ApprovalMismatch } from './healApproval.ts'
+import { resolveModelConfig, readModelSettings, DEFAULTS } from './model/config.ts'
+import { readKey, hasKey, writeKey } from './model/keys.ts'
+import { listModels, modelListErrorText } from './model/models.ts'
+import { limiterFor } from './model/limiter.ts'
+import { ModelError } from './model/client.ts'
+import { openModel } from './model/factory.ts'
 
 const BY = 'user'
 
@@ -79,6 +85,8 @@ const companyId = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, '회사 id 형식이 
 const loginCheckBody = z.strictObject({ kind: z.enum(['source', 'company']) })
 const loginOpenBody = z.strictObject({ skill: skillName })
 const agentId = z.enum(AGENT_IDS)
+const modelKeyBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), key: z.string().nullable() })
+const modelModelsBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), baseUrl: z.string().nullable() })
 const researchRun = z.object({
   agent: agentId,
   task: z.enum(['find-jobs', 'update-jobs']),
@@ -200,6 +208,8 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
     const name = singleName.safeParse(c.req.param('name'))
     if (!name.success) return c.json({ ok: false, message: '모르는 설정입니다' }, 404)
     ops.setSingle(root, name.data, await body(c, anyObject, name.data), BY)
+    // 설정의 model 이 바뀌면 에이전트 목록이 달라진다(캐시를 비운다)
+    if (name.data === 'settings') invalidateAgents()
     return c.json({ ok: true })
   })
   // 설정의 일부 칸만 바꾼다(준 칸만 덮고 나머지는 그대로)
@@ -207,6 +217,7 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
     const name = singleName.safeParse(c.req.param('name'))
     if (!name.success) return c.json({ ok: false, message: '모르는 설정입니다' }, 404)
     ops.patchSingle(root, name.data, await body(c, anyObject, name.data), BY)
+    if (name.data === 'settings') invalidateAgents()
     return c.json({ ok: true })
   })
 
@@ -293,7 +304,7 @@ export function mountWriteApi(app: Hono, root: string, repoRoot: string) {
 
 export function mountRunApi(app: Hono, root: string, repoRoot: string) {
   // 아래 세 GET 은 프로세스를 띄우거나 data 전체를 읽는다. app.ts 가 x-jobvault 머리글을 요구한다
-  app.get('/api/agents', (c) => c.json(detectAgents(c.req.query('fresh') === '1')))
+  app.get('/api/agents', (c) => c.json(detectAgents(c.req.query('fresh') === '1', root)))
   // 조사 미리 보기: 기계 단계와 에이전트가 할 일의 양
   app.get('/api/todo', (c) => {
     const q = parsed(todoQuery, { task: c.req.query('task'), ids: c.req.query('ids') }, '조사 미리 보기')
@@ -301,6 +312,76 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
     return c.json(computeTodo(root, repoRoot, q.task, { ids: ids.length ? ids : null }))
   })
   app.get('/api/browser', (c) => c.json(detectBrowser(c.req.query('fresh') === '1')))
+
+  // ---------------------------------------------------------------- AI 모델 직접 호출(docs/model-mode.md §5)
+  // 키 값은 어떤 응답에도 넣지 않는다. 저장된 키 여부는 keySet 으로만 본다
+  app.get('/api/model', (c) => {
+    const cfg = resolveModelConfig(readModelSettings(root))
+    if (!cfg) return c.json({ config: null, keySet: false, limiter: null })
+    return c.json({ config: cfg, keySet: hasKey(cfg.provider), limiter: limiterFor(cfg).state })
+  })
+  app.put('/api/model/key', async (c) => {
+    const b = await body(c, modelKeyBody, '모델 키')
+    const key = b.key === null ? null : b.key.trim()
+    writeKey(b.provider, key === null || key === '' ? null : key)
+    invalidateAgents()
+    return c.json({ ok: true, keySet: hasKey(b.provider) })
+  })
+
+  // 모델 목록 받기: 공급자에게 물어 볼 수 있는 모델 id 들. 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 거절한다.
+  // 오류 글에 키 값이 섞일 수 있으니 응답에서 '*' 로 가린다(키 값은 어떤 응답에도 넣지 않는다).
+  app.post('/api/model/models', async (c) => {
+    const b = await body(c, modelModelsBody, '모델 목록')
+    const baseUrl = b.provider === 'openai-compatible' ? (b.baseUrl ?? '').trim() : DEFAULTS[b.provider].baseUrl
+    if (baseUrl === null || baseUrl === '') return c.json({ ok: false, error: '서버 주소를 넣어 주세요' }, 400)
+    const key = readKey(b.provider)
+    if ((b.provider === 'anthropic' || b.provider === 'openai') && key === null) {
+      return c.json({ ok: false, error: '키를 먼저 저장해 주세요' }, 400)
+    }
+    try {
+      const models = await listModels(b.provider, baseUrl, key)
+      return c.json({ ok: true, models })
+    } catch (e) {
+      const text = modelListErrorText(e)
+      const error = key !== null ? text.split(key).join('***') : text
+      return c.json({ ok: false, error })
+    }
+  })
+
+  // 연결 시험(§5): 작은 callJson 한 번을 실제로 보내고 { ok, ms, error? } 로 돌려준다. 실행 기록을 만들지 않는다.
+  // 키가 필요한 공급자(anthropic, openai)인데 키가 없으면 호출 전에 거절한다.
+  // ModelError 의 글에 저장된 키 값이 섞일 수 있으니 응답에서 '*' 로 가린다(키 값은 어떤 응답에도 넣지 않는다).
+  app.post('/api/model/test', async (c) => {
+    const opened = openModel(root)
+    if (!opened) return c.json({ ok: false, ms: 0, error: '설정 › AI 모델에서 공급자와 모델을 정해 주세요' }, 400)
+    const { cfg, client } = opened
+    const key = hasKey(cfg.provider) ? readKey(cfg.provider) : null
+    if ((cfg.provider === 'anthropic' || cfg.provider === 'openai') && key === null) {
+      return c.json({ ok: false, ms: 0, error: '키를 저장해 주세요' }, 400)
+    }
+    const started = Date.now()
+    try {
+      await client.callJson({
+        label: '연결 시험',
+        system: '너는 연결 시험에 답한다. 요청한 JSON만 낸다.',
+        user: '{"ok": true} 를 그대로 내라.',
+        schema: z.strictObject({ ok: z.boolean() }),
+        schemaName: 'connection_test',
+        maxTokens: 200,
+        signal: AbortSignal.timeout(60_000),
+      })
+      return c.json({ ok: true, ms: Date.now() - started })
+    } catch (e) {
+      const ms = Date.now() - started
+      if (e instanceof ModelError) {
+        const text = `${e.kind}: ${e.message}`
+        const error = key !== null ? text.split(key).join('***') : text
+        return c.json({ ok: false, ms, error })
+      }
+      // ModelError 밖의 실패는 kind 를 붙일 수 없으니 일반적인 문구로
+      return c.json({ ok: false, ms, error: '요청 실패' })
+    }
+  })
 
   // 실행 기록을 사람이 읽을 줄로(화면이 진행 중에 몇 초마다 다시 읽는다)
   app.get('/api/runs/:id/log', (c) => {

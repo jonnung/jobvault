@@ -24,7 +24,7 @@ const HELP = `jv: jobvault 데이터 도구
                                        회사 소스 하나의 조사 기록을 남긴다(다른 소스 기록은 그대로)
   jv app add [--file <json>]           지원 기록을 만든다(companyId, title 필수)
   jv app set <A-id> [--file <json>]    지원 기록을 고친다
-  jv run start --task <할 일> --agent <claude-code|codex|other> [--mode interactive] [--skills a,b]
+  jv run start --task <할 일> --agent <claude-code|codex|model|other> [--mode interactive] [--skills a,b]
   jv run step <RUN-id> --skill <이름> --status <running|done|failed|skipped> [--phase <단계>] [--added N] [--updated N] [--note 글]
                                        단계: prepare collect refresh judge reread company commute
   jv run finish <RUN-id> [--status done|failed|stopped]

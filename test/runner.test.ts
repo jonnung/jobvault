@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as ops from '../src/core/ops.ts'
-import { subscriptionEnv, closeOrphanRuns, closeIfOpen, errorKeys, rememberBaseline, claudePermissions, commandFor, CLAUDE_TOOL_GUIDE, READERS, buildPrompt, workPrompt, UNTRUSTED_WEB } from '../src/server/runner.ts'
+import { agentEnv, closeOrphanRuns, closeIfOpen, errorKeys, rememberBaseline, claudePermissions, commandFor, CLAUDE_TOOL_GUIDE, READERS, buildPrompt, workPrompt, UNTRUSTED_WEB } from '../src/server/runner.ts'
 import { readRunLog } from '../src/server/runlog.ts'
 
 const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY', 'CLAUDE_CODE_USE_BEDROCK']
 
-describe('subscriptionEnv', () => {
+describe('agentEnv', () => {
   let saved: Record<string, string | undefined> = {}
   beforeEach(() => {
     saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
@@ -20,23 +20,23 @@ describe('subscriptionEnv', () => {
     }
   })
 
-  it('구독 로그인만 쓰도록 API 키와 다른 공급자 설정을 뺀다', () => {
+  it('API 키 변수를 지우지 않는다(구독 전용 정책 폐기)', () => {
     process.env.ANTHROPIC_API_KEY = 'x'
     process.env.ANTHROPIC_BASE_URL = 'https://proxy.example'
     process.env.OPENAI_API_KEY = 'y'
     process.env.CLAUDE_CODE_USE_BEDROCK = '1'
-    const env = subscriptionEnv({ JOBVAULT_RUN_ID: 'RUN-1' })
-    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
-    expect(env.ANTHROPIC_BASE_URL).toBeUndefined()
-    expect(env.OPENAI_API_KEY).toBeUndefined()
-    expect(env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
+    const env = agentEnv({ JOBVAULT_RUN_ID: 'RUN-1' })
+    expect(env.ANTHROPIC_API_KEY).toBe('x')
+    expect(env.ANTHROPIC_BASE_URL).toBe('https://proxy.example')
+    expect(env.OPENAI_API_KEY).toBe('y')
+    expect(env.CLAUDE_CODE_USE_BEDROCK).toBe('1')
     expect(env.JOBVAULT_RUN_ID).toBe('RUN-1')
   })
 
   it('서버 자신의 환경(process.env)은 바꾸지 않는다', () => {
     process.env.ANTHROPIC_API_KEY = 'x'
     process.env.ANTHROPIC_BASE_URL = 'https://proxy.example'
-    subscriptionEnv({})
+    agentEnv({})
     expect(process.env.ANTHROPIC_API_KEY).toBe('x')
     expect(process.env.ANTHROPIC_BASE_URL).toBe('https://proxy.example')
   })

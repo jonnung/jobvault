@@ -42,7 +42,7 @@ export const run = z.strictObject({
   ...meta,
   id: runId,
   mode: z.enum(['button', 'interactive']),
-  agent: z.enum(['claude-code', 'codex', 'other']),
+  agent: z.enum(['claude-code', 'codex', 'other', 'model']),
   task: z.enum(['find-jobs', 'update-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
   skills: z.array(skillName),
   status: z.enum(runStatus),
@@ -73,9 +73,22 @@ export const scheduleSettings = z.strictObject({
   time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM 형식이어야 합니다'),
 })
 
+// 모델 직접 호출 실행 방식(docs/model-mode.md §2)의 설정. 공급자 주소와 동시·토큰 한도의 기본값은 코드(src/server/model/config.ts)에 둔다
+export const modelProvider = z.enum(['openai-compatible', 'anthropic', 'openai'])
+
+export const modelSettings = z.strictObject({
+  provider: modelProvider,
+  baseUrl: z.string().url().nullable(), // openai-compatible은 필수. 나머지는 null이면 기본 주소
+  model: z.string().min(1), // 공급자의 모델 id 그대로
+  maxConcurrent: z.int().min(1).max(16).nullable(), // null이면 공급자 기본(로컬 2, API 4)
+  maxInflightTokens: z.int().min(1000).nullable(), // null이면 공급자 기본(로컬 48000, API 400000)
+  requestsPerMinute: z.int().min(1).nullable(), // null이면 제한 없음
+  timeoutSec: z.int().min(10).max(3600).nullable(), // null이면 300
+})
+
 export const settings = z.strictObject({
   ...meta,
-  defaultAgent: z.enum(['claude-code', 'codex']).nullable(),
+  defaultAgent: z.enum(['claude-code', 'codex', 'model']).nullable(),
   browser: z.enum(['ego-lite', 'agent-default']),
   mapSite: z.enum(['naver', 'kakao']),
   theme: z.enum(['system', 'light', 'dark']),
@@ -86,6 +99,8 @@ export const settings = z.strictObject({
   schedule: scheduleSettings.default({ enabled: false, time: '09:00' }),
   // 새 공고 찾기와 공고 업데이트가 끝나면 macOS 알림을 보낸다
   notify: z.boolean().default(true),
+  // 모델 직접 호출(AI 모델이 서버에서 단계를 직접 돌림). null이면 쓰지 않음
+  model: modelSettings.nullable().default(null),
 })
 
 export const vaultMarker = z.strictObject({

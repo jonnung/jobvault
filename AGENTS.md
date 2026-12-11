@@ -27,7 +27,7 @@
 | 「○○ 면접 준비해 줘」 | `interview-prep` |
 | 「이 지원 회고 써 줘」 | `retrospective` |
 
-이 저장소의 조사는 두 가지다: 신규 공고 조사(`find-jobs`)와 기존 공고 업데이트(`update-jobs`). 사이트 읽기는 기계 단계(`node scripts/research.ts`)가 하고, 에이전트는 `pnpm -s jv todo <find-jobs|update-jobs>`가 내는 일(공고 고르기, 다시 읽기, 회사 조사, 출퇴근)만 한다. 사이트별 조사 스킬(`source-*`, `company-*`)은 켜고 끄는 상태가 `data/sources.json`에 있다. 사용자가 사이트를 말하지 않으면 켜 둔 것만 쓴다. 화면 열기를 부탁받으면 `./jobvault`를 백그라운드로 실행한다.
+이 저장소의 조사는 두 가지다: 신규 공고 조사(`find-jobs`)와 기존 공고 업데이트(`update-jobs`). 사이트 읽기는 기계 단계(`node scripts/research.ts`)가 하고, 에이전트는 `pnpm -s jv todo <find-jobs|update-jobs>`가 내는 일(공고 고르기, 다시 읽기, 회사 조사, 출퇴근)만 한다. 사이트별 조사 스킬(`source-*`, `company-*`)은 켜고 끄는 상태가 `data/sources.json`에 있다. 사용자가 사이트를 말하지 않으면 켜 둔 것만 쓴다. 화면 열기를 부탁받으면 `./jobvault`를 백그라운드로 실행한다. 화면 버튼 실행은 Claude Code, Codex, AI 모델 직접 호출 가운데 하나로 돌고, AI 모델 직접 호출은 하네스를 띄우지 않고 서버가 같은 일을 모델에게 JSON 판단으로만 받아 저장한다(docs/model-mode.md). 이 저장소에서 대화로 시키는 일은 지금과 같다.
 
 ## 스크립트가 고장 났을 때
 
@@ -46,4 +46,5 @@
 사용자는 화면이든 스킬이든 자기 컴퓨터에서 마음대로 고쳐 써도 된다. 원본 저장소는 PR을 받는다. 다만 사용자가 「PR 올려 줘」라고 할 때만 만든다(방법은 README 「기여」와 `auto-heal` 스킬의 「기여하기」).
 
 - 코드: `src/shared`(규격, zod), `src/core`(검사와 쓰기), `src/cli/jv.ts`(jv 도구).
+- 모델 직접 호출: `src/server/model`(설정, 키, 호출 조절, 클라이언트, 단계).
 - 규격을 바꾸면 `pnpm schema`로 `schema/`를 다시 만들고 `pnpm test`, `pnpm typecheck`를 통과시킨다.
