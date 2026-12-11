@@ -31,10 +31,14 @@ def _load_modules():
         pkg.__path__ = [str(_ROOT)]  # type: ignore[attr-defined]
         pkg.__package__ = _PKG
         sys.modules[_PKG] = pkg
-    return importlib.import_module(f"{_PKG}.client"), importlib.import_module(f"{_PKG}.tools")
+    return (
+        importlib.import_module(f"{_PKG}.client"),
+        importlib.import_module(f"{_PKG}.tools"),
+        importlib.import_module(f"{_PKG}.version"),
+    )
 
 
-_client, _tools = _load_modules()
+_client, _tools, _version = _load_modules()
 
 router = APIRouter()
 
@@ -84,11 +88,13 @@ async def _body(request: Request) -> Any:
 
 @router.get("/health")
 async def health():
+    # plugin: 이 게이트웨이 웹 서버가 불러온 판과 디스크 판. 서버가 꺼져 있어도 넣는다
+    plugin = await run_in_threadpool(_version.info)
     try:
         info = await run_in_threadpool(_client.JobvaultClient(timeout=3).get, "/api/health")
     except (_client.JobvaultUnavailable, _client.JobvaultError) as exc:
-        return {"ok": False, "error": str(exc)}  # 꺼져 있어도 200이다. 화면이 안내를 그린다
-    return {"ok": True, **(info if isinstance(info, dict) else {})}
+        return {"ok": False, "error": str(exc), "plugin": plugin}  # 꺼져 있어도 200이다. 화면이 안내를 그린다
+    return {"ok": True, **(info if isinstance(info, dict) else {}), "plugin": plugin}
 
 
 @router.get("/state")

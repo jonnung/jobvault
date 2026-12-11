@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -99,6 +100,20 @@ def test_registers_nine_tools_hook_and_skill(plugin, ctx):
     assert all(t["schema"]["name"] == name for name, t in ctx.tools.items())
     assert len(ctx.hooks["pre_llm_call"]) == 1
     assert ctx.skills["jobvault"].name == "SKILL.md" and ctx.skills["jobvault"].is_file()
+
+
+def test_register_logs_loaded_version_for_chase_only(plugin, caplog):
+    version = plugin._version.loaded()
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin.register(FakeCtx(profile_name="pm"))
+    assert not any("plugin" in r.getMessage() and "loaded" in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=plugin.logger.name):
+        plugin.register(FakeCtx())
+    expected = f"jobvault plugin {version['version']} ({version['commit']}) loaded"
+    assert any(r.getMessage() == expected for r in caplog.records)
+    assert version["version"] == "0.2.0"
 
 
 def test_register_survives_ctx_without_skill_support(plugin):

@@ -1,5 +1,5 @@
 name: jobvault
-version: 0.1.0
+version: 0.2.0
 description: "jobvault(취업 준비 도구)를 Hermes 안으로 가져온다. 공고·지원 조회와 기록, 조사 실행 시작과 끝 알림, 턴마다 바뀐 점 알림, Desktop 화면(오늘·공고·지원)을 제공한다."
 author: Eunwoo Cho
 provides_tools:

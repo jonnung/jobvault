@@ -186,6 +186,21 @@ function useVault(options = {}) {
   })
 }
 
+/** 백엔드가 불러온 플러그인 판(/health의 plugin). 서버가 꺼져 있어도 온다 */
+function usePluginInfo() {
+  const profile = useValue(host.state.profile)
+
+  const query = useQuery({
+    queryFn: () => rest('/health'),
+    queryKey: ['jobvault', 'health', profile],
+    refetchInterval: 60000,
+    retry: false,
+    staleTime: 30000
+  })
+
+  return query.data?.plugin || null
+}
+
 const refresh = () => queryClient.invalidateQueries({ queryKey: STATE_KEY })
 
 function fail(err, fallback) {
@@ -344,6 +359,37 @@ function Notice({ title, description, action }) {
 
 // ---------------------------------------------------------------- 페이지 머리
 
+function PluginVersion() {
+  const plugin = usePluginInfo()
+
+  if (!plugin || !plugin.version) {
+    return null
+  }
+
+  const text = `v${plugin.version}${plugin.commit ? ` · ${plugin.commit}` : ''}`
+  const disk = plugin.disk || {}
+
+  const title = [
+    `불러온 판: ${text}`,
+    plugin.loadedAt ? `로드 시각: ${plugin.loadedAt.replace('T', ' ').slice(0, 19)}` : null,
+    `디스크 판: v${disk.version || '?'}${disk.commit ? ` · ${disk.commit}` : ''}`,
+    plugin.stale ? '디스크가 더 새 판입니다. 터미널에서 hermes gateway restart' : null
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  return h(
+    Tip,
+    { label: title },
+    h(
+      'span',
+      { style: row({ gap: 6 }) },
+      h('span', { style: { ...muted, fontSize: 11 } }, text),
+      plugin.stale ? h(Badge, { variant: 'warn' }, '게이트웨이 재시작 필요') : null
+    )
+  )
+}
+
 function PageHeader({ state, onRefresh, fetching }) {
   const running = runningRuns(state)
   const runningTasks = new Set(running.map(r => r.task))
@@ -365,7 +411,8 @@ function PageHeader({ state, onRefresh, fetching }) {
       { style: row({ gap: 8 }) },
       h(StatusDot, { tone }),
       h('span', { style: { color: 'var(--ui-text-primary)', fontSize: 14, fontWeight: 600 } }, 'jobvault'),
-      h('span', { style: { ...muted, fontSize: 11 } }, state ? '연결됨' : '연결 안 됨')
+      h('span', { style: { ...muted, fontSize: 11 } }, state ? '연결됨' : '연결 안 됨'),
+      h(PluginVersion)
     ),
     running.length
       ? h(
