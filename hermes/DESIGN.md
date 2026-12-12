@@ -144,6 +144,59 @@ jobvault 웹 화면을 옮기지 않는다. **Hermes에 맞게 다시 설계한�
 - `ctx.rest`는 **창의 활성 에이전트**(Bot Chat의 에이전트가 아니다)로 간다. 에이전트를 고르는 옵션이 없다. 그래서 패키지는 모든 에이전트에 설치·켜고, `register`가 체이스(`AGENT_PROFILE`)가 아니면 아무것도 등록하지 않고 끝난다. 백엔드는 게이트웨이가 `plugins.enabled`만 보고 붙이므로 어느 에이전트에서든 응답한다. 켜지 않은 에이전트가 활성이면 404 → 「이 에이전트에는 jobvault가 켜져 있지 않습니다」 안내.
 - 서버 꺼짐(503/`ok:false`)은 "jobvault 서버가 꺼져 있습니다 — 터미널에서 `jobvault`" 안내.
 
+### 출처 브라우저 pane (보류, 2026-12-11)
+
+**보류.** 은우가 단독 플러그인 화면(`/jobvault`)이 더 편하다고 해서 출처는 지금처럼 외부 브라우저로 연다(`openExternal`). 다시 진행할 때는 아래 점검 결과와 "채팅 영역 탭" 방식에서 시작한다.
+
+요청: 공고 상세의 출처를 누르면 외부 브라우저 대신 오른쪽 pane에 띄운다. 누를 때마다 탭이 하나씩 생기고 ✕로 닫는다. 「jobvault 웹 열기」 오른쪽에 pane을 숨기고 보이는 버튼을 둔다.
+
+**결론: 플러그인 화면 안을 나눠 iframe으로 띄우는 방식은 안 된다. Hermes Desktop이 원래 가진 우측 레일의 Browser를 플러그인이 여는 방식으로 한다.** 이 pane은 플러그인 화면 안에 있는 것이 아니라 앱의 오른쪽 레일이다. 탭 줄, 탭별 ✕, 「+」는 앱이 그린다.
+
+#### 가능성 점검
+
+| 길 | 결과 | 근거 |
+|---|---|---|
+| 플러그인 안에서 나누고 `SandboxedFrame`(SDK의 유일한 임베드, opaque origin iframe)으로 띄우기 | **안 됨.** 공고 사이트 7곳 중 링커리어 1곳만 그려진다 | 2026-12-11 실측(같은 sandbox `allow-scripts allow-forms`로 ego lite에서 띄움). 원티드·그룹바이는 `X-Frame-Options: SAMEORIGIN`이라 빈 화면이다. 점핏·리멤버는 "client-side exception"이 나고, 잡코리아는 오류 페이지, 사람인은 본문이 비어 있다(opaque origin이라 저장소를 못 씀). `allow-same-origin`은 SDK가 허용 목록에서 막는다. Hermes 코드에도 같은 판단이 있다(`lib/listing-embed.ts`: "every listing page ships X-Frame-Options") |
+| 플러그인이 `<webview>`를 직접 만들기 | 안 됨 | import는 `@hermes/plugin-sdk`만 되고, SDK는 raw `<webview>`를 금지한다(`SandboxedFrame` 주석) |
+| 앱 우측 레일 Browser(`openPreview({kind:'url'})`, `<webview>` guest라 XFO와 상관없다) | **됨** | SDK가 `openPreview`를 내보낸다(`sdk/index.ts`) |
+| pane 숨기기·보이기 | **됨** | `ctx.runAction('view.toggleRightSidebar')`(`PLUGIN_APP_ACTIONS`에 있다). `view.showBrowser`는 Browser 탭만 접는다 |
+| 누를 때마다 **새 탭** | **공개 SDK로는 안 됨** | `openPreview`의 url 대상은 지금 보고 있거나 마지막으로 쓴 Browser 탭을 다시 쓴다(`browserTabFor`: "A link from chat navigates the browser you already have"). 새 탭을 여는 `openUrlInNewBrowserTab`·`newBrowserTab`은 앱 안에 있지만 SDK와 `ctx`에 없다 |
+| 탭 ✕로 닫기 | 됨(앱 탭 줄) | 플러그인이 탭을 닫거나 목록을 읽는 공개 수단은 없다. 필요 없다 |
+
+시험 플러그인 결과(2026-12-11, 은우 확인):
+- `/jobvault` 화면(`ROUTES_AREA`)에서 `openPreview`를 불러도 플러그인 화면에는 아무 변화가 없다. 탭은 채팅 쪽 우측 레일에 생긴다. **플러그인 화면 옆에 Browser를 붙이는 길은 없다.**
+- 「pane 닫기」는 `view.toggleRightSidebar`다. `view.showBrowser`는 레일은 그대로 두고 Browser 탭만 닫는다.
+- jobvault 화면을 채팅 영역의 탭(`host.openWorkspace(id, { render, title })`)으로 열면 우측 레일 Browser와 나란히 보이고, 그 탭 안에서 부른 `openPreview`가 옆 Browser에 뜬다. **이 방식이면 요청을 이룰 수 있다.** 대가는 jobvault가 단독 화면이 아니라 채팅 영역의 탭이 된다는 것이다.
+
+#### 설계 (다시 진행할 때. 채팅 영역 탭 방식 전제)
+
+- jobvault 화면을 `host.openWorkspace('jobvault', …)`로 채팅 영역 탭으로 연다. 레일 버튼·⌘K도 그 탭을 연다(단독 화면은 남길지 그때 정한다).
+
+- **출처 클릭**(`JobDetail`의 출처 버튼, 디렉티브 카드에 출처 버튼을 더하면 그쪽도): `openSource(url, label)` 하나로 모은다.
+  1. `openPreview`가 있으면 `openPreview({ kind: 'url', label, source: url, url })`. 열려 있는 Browser 탭이 그 주소로 이동한다.
+  2. 없으면(예전 Desktop) 지금처럼 `CTX.os.openExternal(url)`.
+  - label은 `<회사> · <사이트>`. 페이지가 뜨면 앱이 탭 제목을 페이지 제목으로 바꾼다.
+  - 출처 줄마다 작은 `link-external` 아이콘 버튼을 남겨 외부 브라우저로도 열 수 있게 한다(내장 Browser는 Chrome·ego lite와 로그인이 따로라, 리멤버처럼 로그인이 필요한 페이지는 거기서 한 번 더 로그인해야 한다).
+- **pane 버튼**: `PageHeader`의 「jobvault 웹 열기」 오른쪽에 아이콘 버튼(codicon `layout-sidebar-right`, Tip 「오른쪽 패널 보이기·숨기기」). 누르면 `ctx.runAction('view.toggleRightSidebar')`. `ctx.runAction`이 없으면 버튼을 그리지 않는다. 플러그인은 레일이 열렸는지 읽을 수 없으므로 열림 상태 표시 없이 토글만 한다.
+- **탭**: 앱의 Browser 탭 줄을 그대로 쓴다. 플러그인은 탭 목록을 들고 있지 않는다(정본은 앱).
+- 바뀌는 파일은 `hermes/jobvault/desktop/plugin.js` 하나다. Python 반쪽·백엔드·jobvault 본체는 그대로다.
+
+#### 「누를 때마다 새 탭」은 하지 않는다
+
+공개 SDK 범위에서는 같은 Browser 탭이 이동하고, 새 탭은 사용자가 탭 줄의 「+」로 연다. Hermes 본체에 새 탭 API를 공개하는 업스트림 변경은 올리지 않기로 했다(2026-12-11 은우 결정).
+
+### 지원 상세 pane (2026-12-11)
+
+「지원」 탭 칸반 카드를 누르면 칸반 오른쪽에 지원 상세 pane이 열리고, 상세의 「공고 보기」「회사 정보」는 그 오른쪽에 pane을 하나 더 연다. 탭을 옮기지 않는다. 플러그인 화면 안의 배치라서 앞 절(출처 브라우저)의 제약과 상관없다.
+
+- 상태: atom `$openApp`(지원 id), `$peek`(`{kind:'job'|'company', id}`). 다른 카드를 열면 `$peek`을 비운다. 각 pane의 ✕가 자기 것만 닫고, 상세를 닫으면 겹친 pane도 닫힌다.
+- 배치: 칸반(flex 1, 가로 스크롤) | `AppDetail`(min(440px, 45%)) | `PeekPane`(min(420px, 40%)).
+- 상세 내용은 웹 지원 상세와 같되 「낸 서류」(이력서 사본 붙이기 포함)는 뺀다: 머리(상태·경로·지원일), 공고 보기·회사 정보·직접 고치기, 단계 줄(누르면 기록을 남기며 단계 변경, 끝남은 고치기 창), 생긴 일 적기(`update-application` 실행, target·note), 「오늘 지원했어요」, 지원 준비(`prep-application`), 다음 일정, 회고(끝남일 때), 기록과 한 줄 기록. 「직접 고치기」는 SDK `Dialog`로 웹 `EditDialog`와 같은 칸을 둔다.
+- 공고 pane은 공고 탭의 `JobDetail`을 그대로 쓴다. 회사 pane은 새 `CompanyDetail`(요약, 판단, 장단점, 복지, 물을 것, 주소·규모, 홈페이지, 이 회사 공고)이고, 그 안의 공고를 누르면 같은 pane이 그 공고로 바뀐다.
+- 카드 안 단계 Select와 「공고 보기」 줄은 클릭 전파를 막는다(Radix 포털 이벤트도 React 트리를 따라 카드까지 올라온다). 카드의 「공고 보기」도 공고 탭으로 가지 않고 상세+공고 pane을 연다.
+- 실행 시작은 `startRun(task, state, extra)`로 `target`·`note`를 함께 보낸다. 프록시는 body를 그대로 넘기므로 Python 반쪽은 바뀌지 않는다.
+- 웹도 같은 원칙으로 바꿨다: 지원 상세의 「공고 보기」「회사 정보」가 페이지를 떠나지 않고 `PeekLink`로 오른쪽 서랍을 쌓는다.
+
 ## 설치와 켜기 (README에 쓴다)
 1. 패키지 연결: 모든 에이전트의 `plugins/jobvault`(default는 `~/.hermes/plugins/jobvault`) → **jobvault 본 체크아웃**(`$HOME/Source/jobvault`, 워크트리가 아니다)의 `hermes/jobvault` 심링크. 심링크가 플러그인 탐색에서 동작하는지 확인하고, 안 되면 `hermes plugins install` 경로 설치 방법을 쓴다. 개발 중 시험 설치만 워크트리를 가리키고, 머지 뒤 본 체크아웃으로 바꾼다.
 2. 모든 에이전트의 `plugins.enabled`에 `jobvault`. 체이스 `config.yaml`에만 `plugins.entries.jobvault.allow_gateway_injection: true`.

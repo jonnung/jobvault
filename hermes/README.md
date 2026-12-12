@@ -58,7 +58,7 @@ hermes plugins validate hermes/jobvault        # 저장소에서
 ## 쓰는 법
 
 - **체이스**: 「새 공고 찾아 줘」→ `jobvault_start_run`으로 jobvault에 맡기고, 끝나면 결과를 보고한다. jobvault 웹이나 Desktop에서 시작한 조사가 끝나도 홈 채널로 알림이 와서 체이스가 결과를 확인해 보고한다. 공고를 소개할 때 `::jobvault-job{id="J-0001"}` 한 줄을 쓰면 Desktop에서 카드(관심·나중에·건너뛰기·자세히·지원 준비 요청)로 그려진다.
-- **Desktop 화면**: 오늘(지원할 공고, 다가오는 일, 새 공고) · 공고(필터, 상세, 분류 바꾸기, 지원 기록 만들기) · 지원(단계별 열, 단계 옮기기). 머리의 「새 공고 찾기」「공고 업데이트」는 jobvault의 `POST /api/runs`를 부른다. 설정·지도·온보딩은 「jobvault 웹 열기」로 웹 화면에서 한다(주소는 Settings → Plugins → jobvault).
+- **Desktop 화면**: 오늘(지원할 공고, 다가오는 일, 새 공고) · 공고(필터, 상세, 분류 바꾸기, 지원 기록 만들기) · 지원(단계별 열, 단계 옮기기, 카드를 누르면 오른쪽에 지원 상세가 열리고 그 안의 「공고 보기」「회사 정보」는 그 오른쪽 pane에 연다). 머리의 「새 공고 찾기」「공고 업데이트」는 jobvault의 `POST /api/runs`를 부른다. 설정·지도·온보딩은 「jobvault 웹 열기」로 웹 화면에서 한다(주소는 Settings → Plugins → jobvault).
 - **⌘K**: `jobvault 열기`, `jobvault: 새 공고 찾기`.
 
 ## 개발

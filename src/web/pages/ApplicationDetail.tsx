@@ -11,6 +11,7 @@ import { daysUntil, monthDay, monthDayTime, todayIso } from '../lib/format.ts'
 import { outcomeLabel, outcomeTone, stageLabel, stageTone } from '../lib/labels.ts'
 import { useSave, SaveStatus, Select, TextInput, TextArea, LinesInput } from '../components/forms.tsx'
 import { useRunAgent } from '../components/Run.tsx'
+import { PeekLink } from '../components/Drawer.tsx'
 import { basisAt, prepIsStale } from '../lib/freshness.ts'
 
 type Stage = Application['stage']
@@ -51,8 +52,8 @@ function Detail({ app, state }: { app: Application; state: VaultState }) {
           <h2 className="ui-heading ui-heading--1">{company?.name ?? app.companyId} {app.title}</h2>
           <p>{app.appliedAt ? `${monthDay(app.appliedAt)} 지원` : '아직 지원 전'}</p>
         </div>
-        {job ? <a className="ui-btn ui-btn--secondary" href={href('jobs', job.id)}>공고 보기</a> : null}
-        <a className="ui-btn ui-btn--secondary" href={href('companies', app.companyId)}>회사 정보</a>
+        {job ? <PeekLink className="ui-btn ui-btn--secondary" item={{ kind: 'job', id: job.id }} href={href('jobs', job.id)}>공고 보기</PeekLink> : null}
+        <PeekLink className="ui-btn ui-btn--secondary" item={{ kind: 'company', id: app.companyId }} href={href('companies', app.companyId)}>회사 정보</PeekLink>
         <button type="button" className="ui-btn ui-btn--secondary" onClick={() => setEditing(app.stage)}><PencilSimple size={16} aria-hidden />직접 고치기</button>
       </div>
 

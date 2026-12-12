@@ -113,7 +113,7 @@ def test_register_logs_loaded_version_for_chase_only(plugin, caplog):
         plugin.register(FakeCtx())
     expected = f"jobvault plugin {version['version']} ({version['commit']}) loaded"
     assert any(r.getMessage() == expected for r in caplog.records)
-    assert version["version"] == "0.2.0"
+    assert version["version"] == "0.3.0"
 
 
 def test_register_survives_ctx_without_skill_support(plugin):
