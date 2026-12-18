@@ -1,3 +1,4 @@
+import { tiers, presets } from '../presets.ts'
 // 회사 채용 사이트(watchlist.json), 조사 소스 설정, 실행 기록, 설정, 규격 판
 import { z } from 'zod'
 import { meta, nonEmpty, isoDateTime, webUrl, companyId, runId, skillName, SCHEMA_VERSION } from './common.ts'
@@ -38,11 +39,21 @@ export const sources = z.strictObject({
 
 export const runStatus = ['running', 'done', 'failed', 'check-failed', 'stopped'] as const
 
+export const preset = z.enum(tiers)
+const tokens = z.int().nonnegative().optional()
 export const run = z.strictObject({
   ...meta,
   id: runId,
   mode: z.enum(['button', 'interactive']),
   agent: z.enum(['claude-code', 'codex', 'other', 'model']),
+  execution: z.strictObject({
+    model: nonEmpty,
+    provider: nonEmpty.optional(),
+    preset: preset.optional(),
+    effort: nonEmpty.optional(),
+    reportedModels: z.array(nonEmpty).optional(),
+    usage: z.strictObject({ input: tokens, cachedInput: tokens, output: tokens, reasoning: tokens, cacheWrite: tokens }).optional(),
+  }).optional(),
   task: z.enum(['find-jobs', 'update-jobs', 'rescore-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
   skills: z.array(skillName),
   status: z.enum(runStatus),
@@ -94,7 +105,8 @@ export const settings = z.strictObject({
   theme: z.enum(['system', 'light', 'dark']),
   search: searchSettings.default({ sort: 'latest', limitPerSite: 30, limitPerRun: 30 }),
   // 버튼 실행에서 Claude Code가 쓸 모델. 같은 공고 21건 비교(2026-12-06)에서 sonnet이 opus보다 시간과 비용이 절반이고 고른 공고는 같았다
-  claudeModel: z.enum(['sonnet', 'opus']).default('sonnet'),
+  claudeModel: z.enum([presets['claude-code'].fast.model, presets['claude-code'].precise.model]).default(presets['claude-code'].fast.model),
+  codexPreset: preset.default('fast'),
   // 서버가 켜져 있는 동안 매일 정한 시각에 새 공고 찾기를 한 번 시작한다
   schedule: scheduleSettings.default({ enabled: false, time: '09:00' }),
   // 새 공고 찾기와 공고 업데이트가 끝나면 macOS 알림을 보낸다

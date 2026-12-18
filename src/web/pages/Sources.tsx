@@ -1,3 +1,6 @@
+import { AgentPicker, PresetPicker, RunHistory } from '../components/Run.tsx'
+import { presets, savedTier } from '../../shared/presets.ts'
+import type { AgentInfo } from '../lib/api.ts'
 // 조사 설정: 켜고 끄고 더하는 것만 있다. 조사 실행은 위쪽 막대의 「새 공고 찾기」와 「공고 업데이트」 두 가지뿐이다.
 //   공고 소스        사이트마다 켜기, 정렬, 사이트마다 새 공고 수
 //   회사 채용 사이트  회사마다 채용 페이지(입력 하나로 더하기, 열린 공고 수, 찾은 주소 확인)
@@ -31,7 +34,8 @@ export function Sources({ state }: { state: VaultState }) {
           <p>켜 둔 소스만 「새 공고 찾기」와 「공고 업데이트」에서 씁니다.</p>
         </div>
       </div>
-      <Section title="공고 소스" actions={<SearchOptions state={state} />}>
+      <Section title="기본 AI 에이전트"><DefaultAgent state={state} /></Section>
+      <Section divided title="공고 소스" actions={<SearchOptions state={state} />}>
         <AutoRun state={state} />
         <SkillGrid skills={jobSkills} state={state} loading={skills === null} empty="아직 공고 소스 스킬이 없습니다. git pull로 받으면 나타납니다." />
       </Section>
@@ -42,8 +46,9 @@ export function Sources({ state }: { state: VaultState }) {
         <SkillGrid skills={companySkills} state={state} loading={skills === null} empty="아직 회사 소스 스킬이 없습니다." todo={todo} />
       </Section>
       <Section title="AI 모델 직접 호출" divided>
-        <ModelSettings state={state} />
+        <div id="model-settings"><ModelSettings state={state} /></div>
       </Section>
+      <Section title="실행 기록" divided><RunHistory state={state} /></Section>
       <HealApproval />
     </>
   )
@@ -54,9 +59,7 @@ function SearchOptions({ state }: { state: VaultState }) {
   const cur = state.singles.settings
   const search = cur?.search ?? { sort: 'latest' as const, limitPerSite: 30, limitPerRun: 30 }
   const save = useSave()
-  const model = cur?.claudeModel ?? 'sonnet'
-  const putSearch = (next: Partial<typeof search>) => void save.run(() => saveSettings(cur, { search: { ...search, ...next } }))
-  const putModel = (claudeModel: 'sonnet' | 'opus') => void save.run(() => saveSettings(cur, { claudeModel }))
+  const putSearch = (next: Partial<typeof search>) => void save.run(() => saveSettings({ search: { ...search, ...next } }))
   return (
     <div className="app-searchopts">
       <Segmented size="sm" label="정렬" value={search.sort} onChange={(sort) => putSearch({ sort })} options={[['latest', '최신순'], ['popular', '인기순']]} />
@@ -66,15 +69,6 @@ function SearchOptions({ state }: { state: VaultState }) {
           {[10, 20, 30, 50].map((n) => <option key={n} value={n}>{n}건</option>)}
         </select>
       </label>
-      {cur?.defaultAgent === null || cur?.defaultAgent === 'claude-code' ? (
-        <label className="app-searchopts__limit">
-          <span>판단에 쓰는 모델</span>
-          <select className="ui-select ui-select--sm" value={model} onChange={(e) => putModel(e.target.value as 'sonnet' | 'opus')}>
-            <option value="sonnet">Sonnet(빠름)</option>
-            <option value="opus">Opus(꼼꼼함)</option>
-          </select>
-        </label>
-      ) : null}
       <SaveStatus state={save.state} />
     </div>
   )
@@ -86,7 +80,7 @@ function AutoRun({ state }: { state: VaultState }) {
   const schedule = cur?.schedule ?? { enabled: false, time: '09:00' }
   const notify = cur?.notify ?? true
   const save = useSave()
-  const put = (next: { schedule?: typeof schedule; notify?: boolean }) => void save.run(() => saveSettings(cur, next))
+  const put = (next: { schedule?: typeof schedule; notify?: boolean }) => void save.run(() => saveSettings(next))
   return (
     <div className="app-searchopts" style={{ marginBottom: 'var(--space-16)' }}>
       <span className="app-searchopts__limit">
@@ -116,5 +110,26 @@ function CareerMasterSwitch({ state }: { state: VaultState }) {
       <span>새 공고 찾기에 쓰기</span>
       <Switch label="회사 채용 사이트에서도 공고 찾기" checked={on} onChange={(v) => void save.run(() => api.setSource(CAREER_SKILL, v))} />
     </span>
+  )
+}
+
+function DefaultAgent({ state }: { state: VaultState }) {
+  const cur = state.singles.settings
+  const agent = cur?.defaultAgent ?? 'claude-code'
+  const [agents, setAgents] = useState<AgentInfo[] | null>(null)
+  const save = useSave()
+  const check = () => void api.agents(true).then(setAgents).catch(() => setAgents([]))
+  useEffect(check, [cur?.model?.provider, cur?.model?.model, cur?.model?.baseUrl])
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <AgentPicker agents={agents} agent={agent} legend="수동 실행과 매일 자동 조사에 사용할 에이전트" onRecheck={check}
+        onPick={(defaultAgent) => void save.run(() => saveSettings({ defaultAgent }))} />
+      {agents?.length === 0 && <button className="ui-btn ui-btn--secondary" onClick={check}>상태 확인 실패 · 다시 확인</button>}
+      {!cur?.defaultAgent && <span className="app-saved">기본값을 지정하지 않아 Claude Code가 적용됩니다.</span>}
+      {agent !== 'model' && <PresetPicker agent={agent} value={savedTier(agent, cur)} onPick={(tier) =>
+        void save.run(() => saveSettings(agent === 'codex' ? { codexPreset: tier } : { claudeModel: presets[agent][tier].model }))} />}
+      {agent === 'codex' && <span className="app-saved">Codex 전역 설정과 관계없이 선택한 모델을 사용합니다. 기존 설정에 선택값이 없으면 {presets.codex.fast.label}가 적용됩니다.</span>}
+      <SaveStatus state={save.state} />
+    </div>
   )
 }

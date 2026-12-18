@@ -80,7 +80,7 @@ export function ModelSettings({ state }: { state: VaultState }) {
   const changeProvider = (provider: Provider) => { setModelList({ state: 'idle', models: [], error: '' }); put({ provider }) }
   const changeBaseUrl = (baseUrl: string) => { setModelList({ state: 'idle', models: [], error: '' }); put({ baseUrl }) }
   const saveAll = () => void save.run(async () => {
-    await saveSettings(state.singles.settings, {
+    await saveSettings({
       model: {
         provider: draft.provider,
         baseUrl: draft.provider === 'openai-compatible' ? draft.baseUrl.trim() : null,
@@ -94,7 +94,7 @@ export function ModelSettings({ state }: { state: VaultState }) {
     read()
   })
   const disable = () => void save.run(async () => {
-    await saveSettings(state.singles.settings, { model: null })
+    await saveSettings({ model: null })
     setDraft(EMPTY)
     read()
   })

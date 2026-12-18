@@ -486,7 +486,7 @@ class FakeJobvault:
                         self._send(404, {"ok": False, "message": "없는 경로입니다"})
                 elif method == "POST":
                     if path == "/api/runs":
-                        self._send(200, {"ok": True, "id": "RUN-20261210-090001"})
+                        self._send(200, {"ok": True, "id": "RUN-20261210-090001", "agent": (outer.state["singles"].get("settings") or {}).get("defaultAgent") or "claude-code"})
                     elif path == "/api/applications":
                         self._send(200, {"ok": True, "id": "A-0009", "action": "created"})
                     else:

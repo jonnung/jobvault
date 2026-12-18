@@ -1,3 +1,5 @@
+import { captureCli, redact } from './cliUsage.ts'
+import { presets, savedTier, type Tier } from '../shared/presets.ts'
 // 화면의 버튼으로 에이전트를 실행한다. 지원: Claude Code, Codex CLI, AI 모델 직접 호출
 // 에이전트는 저장소 폴더에서, 사람이 띄운 것과 같은 스킬과 jv 도구로 일한다. 결과는 data 폴더의 파일로 돌아온다.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
@@ -58,6 +60,7 @@ function claudeAuth(): { auth: AgentAuth; plan: string | null } {
 function codexAuth(): { auth: AgentAuth; plan: string | null } {
   const r = spawnSync('codex', ['login', 'status'], { encoding: 'utf8', timeout: 15_000, env: agentEnv({}) })
   const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}`
+  if (/not logged in/i.test(out) || r.status !== 0) return { auth: 'logged-out', plan: null }
   if (/chatgpt/i.test(out)) {
     const plan = codexPlan()
     // 무료 ChatGPT 계정은 Codex 모델을 쓸 수 없다
@@ -65,7 +68,6 @@ function codexAuth(): { auth: AgentAuth; plan: string | null } {
     return { auth: 'subscription', plan: plan ? `ChatGPT ${planName(plan)}` : 'ChatGPT' }
   }
   if (/api key/i.test(out)) return { auth: 'api-key', plan: null }
-  if (/not logged in/i.test(out) || r.status !== 0) return { auth: 'logged-out', plan: null }
   return { auth: 'unknown', plan: null }
 }
 
@@ -249,22 +251,35 @@ export function claudePermissions(root: string, task: string): { allowed: string
 }
 
 // 설정의 모델(없거나 읽지 못하면 sonnet)
-function claudeModel(root: string): 'sonnet' | 'opus' {
+type Execution = NonNullable<s.Run['execution']>
+
+export function readRunSettings(root: string) {
+  const path = abs(root, 'settings.json')
   try {
-    const p = abs(root, 'settings.json')
-    if (existsSync(p)) return s.settings.parse(JSON.parse(readFileSync(p, 'utf8'))).claudeModel
-  } catch { /* 기본값 */ }
-  return 'sonnet'
+    return existsSync(path) ? s.settings.parse(JSON.parse(readFileSync(path, 'utf8'))) : undefined
+  } catch {
+    throw new RunError('invalid-settings', '조사 설정을 읽지 못했습니다. settings.json 검사 결과를 확인해 주세요.')
+  }
 }
 
-export function commandFor(agent: AgentId, prompt: string, repoRoot: string, root: string, task: string): { bin: string; args: string[] } {
-  if (agent === 'model') throw new Error('모델 실행은 프로세스를 띄우지 않습니다')
+export function selection(settings: s.Settings | undefined, agent: AgentId = settings?.defaultAgent ?? 'claude-code', override?: Tier) {
+  if (agent === 'model') {
+    if (override) throw new RunError('invalid-preset', '직접 호출은 AI 모델 설정을 사용합니다.')
+    return { agent, execution: settings?.model ? { provider: settings.model.provider, model: settings.model.model } : undefined }
+  }
+  const preset = override ?? savedTier(agent, settings)
+  const item = presets[agent][preset]
+  return { agent, execution: { preset, model: item.model, effort: 'effort' in item ? item.effort : undefined } }
+}
+
+export function commandFor(agent: AgentId, prompt: string, repoRoot: string, root: string, task: string, execution: Execution | undefined = selection(readRunSettings(root), agent).execution): { bin: string; args: string[] } {
+  if (agent === 'model' || !execution) throw new Error('모델 실행은 프로세스를 띄우지 않습니다')
   if (agent === 'claude-code') {
     const perm = claudePermissions(root, task)
     const outside = !root.startsWith(repoRoot + sep)
     return {
       bin: 'claude',
-      args: ['-p', prompt, '--model', claudeModel(root), '--output-format', 'stream-json', '--verbose',
+      args: ['-p', prompt, '--model', execution.model, '--output-format', 'stream-json', '--verbose',
         ...(outside ? ['--add-dir', root] : []),
         '--append-system-prompt', CLAUDE_TOOL_GUIDE,
         '--allowedTools', ...perm.allowed, '--disallowedTools', ...perm.disallowed],
@@ -278,7 +293,10 @@ export function commandFor(agent: AgentId, prompt: string, repoRoot: string, roo
   mkdirSync(agentInput, { recursive: true })
   return {
     bin: 'codex',
-    args: ['exec', '--json', '--skip-git-repo-check', '-C', root, '--add-dir', local, '--add-dir', agentInput, '-s', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true', prompt],
+    args: ['exec', '--model', execution.model, '-c', `model_reasoning_effort="${execution.effort}"`,
+      // Codex의 SERVICE_TIER_DEFAULT_REQUEST_VALUE. 전역 Fast, Ultrafast, Flex를 상속하지 않는다.
+      '-c', 'service_tier="default"', '-c', 'features.fast_mode=false', '-c', 'features.ultrafast_mode=false',
+      '--json', '--skip-git-repo-check', '-C', root, '--add-dir', local, '--add-dir', agentInput, '-s', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true', prompt],
   }
 }
 
@@ -312,10 +330,12 @@ export function enabledSkills(root: string, repoRoot: string, kind: SkillInfo['k
   return listSkills(repoRoot).filter((x) => x.kind === kind && on[x.name]?.enabled)
 }
 
-export function startAgentRun(opts: { root: string; repoRoot: string; agent: AgentId; task: Task; skills?: string[]; target?: string | null; note?: string | null; skipLogin?: string[]; ids?: string[] }): { id: string } {
-  const agents = opts.agent === 'model' ? [modelAgentInfo(opts.root)] : detectAgents(false, opts.root)
+export function startAgentRun(request: { root: string; repoRoot: string; agent?: AgentId; preset?: Tier; task: Task; skills?: string[]; target?: string | null; note?: string | null; skipLogin?: string[]; ids?: string[] }): { id: string; agent: AgentId } {
+  const { agent, execution } = selection(readRunSettings(request.root), request.agent, request.preset)
+  const opts = { ...request, agent }
+  const agents = opts.agent === 'model' ? [modelAgentInfo(opts.root)] : detectAgents(true, opts.root)
   const info = agents.find((a) => a.id === opts.agent)
-  if (!info?.installed) throw new RunError('agent-missing', `${info?.label ?? opts.agent}를 찾지 못했습니다. 설치한 뒤 다시 해 주세요.`)
+  if (!info?.installed) throw new RunError('agent-missing', info?.note ?? '에이전트를 찾지 못했습니다.')
   if (!info.ready) throw new RunError('agent-not-subscribed', `${info.label}: ${info.note}`)
   // 모델 클라이언트는 실행 기록·하트비트 전에 연다(여기서 던지면 열린 기록이 없다).
   // modelAgentInfo.ready 와 같은 조건이라(model 설정 있고 키 존재 또는 openai-compatible) null 과 ready 는 동시에 갈리지 않는다
@@ -345,12 +365,12 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
     rescoreLeft = t.left
   }
   const before = errorKeys(opts.root)
-  const id = startRunOrBusy(opts.root, { mode: 'button', agent: opts.agent, task: opts.task, skills })
+  const id = startRunOrBusy(opts.root, { mode: 'button', execution, agent: opts.agent, task: opts.task, skills })
   rememberBaseline(id, before)
   startHeartbeat(opts.root, id)
   if (opts.agent === 'model' && opened !== null) {
     const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
-    const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text }) + '\n')
+    const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text: redact(text) }) + '\n')
     note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
     const abort = new AbortController()
     // stopRun 이 killAll 을 부르므로 abort 가 전파된다. entry.stopped 이면 'stopped'로 닫는다
@@ -370,38 +390,36 @@ export function startAgentRun(opts: { root: string; repoRoot: string; agent: Age
         closeIfOpen(opts.root, id, entry.stopped || abort.signal.aborted ? 'stopped' : e === null ? 'done' : 'failed', e === null ? [] : [entry.stopped || abort.signal.aborted ? '사용자가 멈췄습니다' : msg])
       })
     })()
-    return { id }
+    return { id, agent }
   }
 
   // rescore-jobs 는 시작 시점에 고른 공고 id 를 대상으로 알려 준다(buildPrompt 의 「대상:」 줄)
   const prompt = buildPrompt(id, opts.task, skills, opts.task === 'rescore-jobs' ? (rescoreIds ?? []).join(', ') : opts.target ?? null, opts.root, opts.note ?? null, opts.repoRoot)
-  const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task)
+  const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task, execution)
   const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
-  log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${prompt}\n\n`)
+  log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${redact(prompt)}\n\n`)
   const child = spawn(cmd.bin, cmd.args, {
     cwd: opts.repoRoot,
     env: agentEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  child.stdout?.pipe(log, { end: false })
-  child.stderr?.pipe(log, { end: false })
+  const failure = captureCli(child, log, execution!)
   active.set(id, { children: new Set([child]), runId: id })
 
   child.on('close', (code) => {
     active.delete(id)
+    saveUsage(opts.root, id, execution!)
     if (opts.task === 'rescore-jobs' && rescoreLeft > 0) log.write(`\n남은 공고 ${rescoreLeft}건은 다음 실행에서 합니다\n`)
     log.end(`\n[끝남: 종료 코드 ${code}]\n`, () => {
-      const reason = code === 0 ? null : agentError(join(opts.root, 'runs', `${id}.log`))
-      closeIfOpen(opts.root, id, code === 0 ? 'done' : 'failed', code === 0 ? [] : [
-        reason ? `에이전트가 멈췄습니다: ${reason}` : `에이전트가 종료 코드 ${code}로 끝났습니다. runs/${id}.log 를 보세요.`,
-      ])
+      const error = failure(code)
+      closeIfOpen(opts.root, id, error ? 'failed' : 'done', error ? [error] : [])
     })
   })
   child.on('error', (e) => {
     active.delete(id)
     closeIfOpen(opts.root, id, 'failed', [`에이전트를 실행하지 못했습니다: ${e.message}`])
   })
-  return { id }
+  return { id, agent }
 }
 
 // 출퇴근 기계 단계(scripts/commute.ts)를 돌린다. startAgentRun 의 모델 실행이 commute 작업에 넘기는 함수.
@@ -425,21 +443,10 @@ function machineCommute(ids: string[] | null, root: string, repoRoot: string, ru
   })
 }
 
-// 로그 끝에서 에이전트가 낸 오류 문장을 찾는다(Claude Code의 result, Codex의 error, turn.failed)
-function agentError(logPath: string): string | null {
-  try {
-    const lines = readFileSync(logPath, 'utf8').split('\n').slice(-200).reverse()
-    for (const l of lines) {
-      if (!l.startsWith('{')) continue
-      const j = JSON.parse(l) as { type?: string; message?: string; error?: { message?: string }; is_error?: boolean; result?: string; subtype?: string }
-      if (j.type === 'turn.failed' && j.error?.message) return j.error.message
-      if (j.type === 'error' && j.message) return j.message
-      if (j.type === 'result' && j.is_error) return j.result ?? j.subtype ?? null
-    }
-  } catch {
-    // 로그를 못 읽으면 종료 코드만 알린다
-  }
-  return null
+function saveUsage(root: string, id: string, execution: Execution) {
+  if (!execution.usage && !execution.reportedModels) return
+  try { ops.recordExecution(root, id, execution) }
+  catch { console.warn(`jobvault: ${id} 사용량을 저장하지 못했습니다`) }
 }
 
 // 검사 오류 하나의 지문. 실행 전에 있던 오류와 실행 중에 새로 생긴 오류를 가른다
@@ -473,7 +480,7 @@ export function closeIfOpen(root: string, id: string, status: 'done' | 'failed' 
   const bad = newErrors(root, before)
   const final = bad.length > 0 && status === 'done' ? 'check-failed' : status
   const lines = bad.length > 0 ? [`이번 실행이 남긴 기록에 고칠 것이 ${bad.length}건 있습니다`, ...bad.slice(0, 20).map((i) => `${i.file} ${i.path}: ${i.message}`)] : []
-  ops.finishRun(root, id, final, [...errors, ...lines], 'system')
+  ops.finishRun(root, id, final, [...errors.map(redact), ...lines], 'system')
   notifyRunEnd(root, id, final, bad.length)
 }
 
@@ -587,7 +594,7 @@ export function runningIds(): string[] {
 
 export type ResearchTask = 'find-jobs' | 'update-jobs'
 
-function startRunOrBusy(root: string, o: { mode: string; agent: string; task: string; skills: string[] }): string {
+function startRunOrBusy(root: string, o: { execution?: Execution; mode: string; agent: string; task: string; skills: string[] }): string {
   try {
     return ops.startRun(root, o, 'system').id
   } catch (e) {
@@ -633,7 +640,9 @@ export function workPrompt(runId: string, task: ResearchTask, root: string, skip
   ].filter(Boolean).join('\n')
 }
 
-export function startResearch(opts: { root: string; repoRoot: string; agent: AgentId; task: ResearchTask; ids?: string[]; skipLogin?: string[] }): { id: string } {
+export function startResearch(request: { root: string; repoRoot: string; agent?: AgentId; preset?: Tier; task: ResearchTask; ids?: string[]; skipLogin?: string[] }): { id: string; agent: AgentId } {
+  const { agent, execution } = selection(readRunSettings(request.root), request.agent, request.preset)
+  const opts = { ...request, agent }
   if ([...active.values()].length > 0) throw new RunError('busy', '이미 실행 중인 일이 있습니다. 끝나거나 멈춘 뒤 다시 해 주세요.')
   if (!detectBrowser(true).installed) {
     throw new RunError('browser-missing', 'ego lite를 찾지 못했습니다. 조사에는 ego lite가 있어야 합니다. 설치 방법은 docs/ego-lite.md에 있습니다.')
@@ -645,16 +654,15 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
     opened = openModel(opts.root, { log: modelNote })
     if (opened === null) throw new RunError('agent-not-ready', 'AI 모델 직접 호출: 설정을 정한 뒤 다시 해 주세요')
   }
-  const info = detectAgents(false, opts.root).find((a) => a.id === opts.agent)
-  const agentReady = Boolean(info?.ready)
-  if (opts.task === 'find-jobs' && !agentReady) throw new RunError('agent-not-ready', `${info?.label ?? opts.agent}: ${info?.note ?? '에이전트를 쓸 수 없습니다'}`)
+  const info = agent === 'model' ? modelAgentInfo(opts.root) : detectAgents(true, opts.root).find((a) => a.id === agent)
+  if (!info?.ready) throw new RunError('agent-not-ready', `${info?.label ?? opts.agent}: ${info?.note ?? '에이전트를 쓸 수 없습니다'}`)
   const skip = opts.skipLogin ?? []
   if (opts.task === 'find-jobs' && enabledSkills(opts.root, opts.repoRoot, 'source').filter((x) => !skip.includes(x.name)).length === 0) {
     throw new RunError('no-skills', '켜 둔 공고 소스가 없습니다. 조사 설정에서 먼저 켜 주세요.')
   }
 
   const before = errorKeys(opts.root)
-  const id = startRunOrBusy(opts.root, { mode: 'button', agent: opts.agent, task: opts.task, skills: [] })
+  const id = startRunOrBusy(opts.root, { mode: 'button', execution, agent: opts.agent, task: opts.task, skills: [] })
   rememberBaseline(id, before)
   startHeartbeat(opts.root, id)
   let pendingNote: ((text: string) => void) | null = null
@@ -663,7 +671,7 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
   active.set(id, entry)
   const logPath = join(opts.root, 'runs', `${id}.log`)
   const log = createWriteStream(logPath, { flags: 'a' })
-  const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text }) + '\n')
+  const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text: redact(text) }) + '\n')
   const env = agentEnv({ JOBVAULT_ACTOR: `agent:${opts.agent}`, JOBVAULT_RUN_ID: id, JOBVAULT_DATA: opts.root })
   pendingNote = note
   if (opened !== null) note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
@@ -686,18 +694,17 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
 
   const agentStage = (prompt: string) => new Promise<void>((resolve, reject) => {
     if (entry.stopped) return reject(new Error('stopped'))
-    if (!agentReady) return reject(new Error(`에이전트가 할 일이 남았지만 ${info?.label ?? opts.agent}를 쓸 수 없습니다: ${info?.note ?? ''}`))
-    const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task)
-    log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${prompt}\n\n`)
+    const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task, execution)
+    log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${redact(prompt)}\n\n`)
     const child = spawn(cmd.bin, cmd.args, { cwd: opts.repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
     entry.children.add(child)
-    child.stdout?.on('data', (d: Buffer) => log.write(d))
-    child.stderr?.on('data', (d: Buffer) => log.write(d))
+    const failure = captureCli(child, log, execution!)
     child.on('close', (code) => {
       entry.children.delete(child)
-      if (code === 0 || entry.stopped) return resolve()
-      const reason = agentError(logPath)
-      reject(new Error(reason ? `에이전트가 멈췄습니다: ${reason}` : `에이전트가 종료 코드 ${code}로 끝났습니다`))
+      saveUsage(opts.root, id, execution!)
+      const error = failure(code)
+      if (!error || entry.stopped) return resolve()
+      reject(new Error(error))
     })
     child.on('error', (e) => { entry.children.delete(child); reject(e) })
   })
@@ -759,5 +766,5 @@ export function startResearch(opts: { root: string; repoRoot: string; agent: Age
       active.delete(id)
     }
   })()
-  return { id }
+  return { id, agent }
 }

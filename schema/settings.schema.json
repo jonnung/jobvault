@@ -98,6 +98,14 @@
         "opus"
       ]
     },
+    "codexPreset": {
+      "default": "fast",
+      "type": "string",
+      "enum": [
+        "fast",
+        "precise"
+      ]
+    },
     "schedule": {
       "default": {
         "enabled": false,

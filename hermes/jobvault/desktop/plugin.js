@@ -301,12 +301,9 @@ async function patchApplication(id, body, okMessage) {
   }
 }
 
-async function startRun(task, state, extra = {}) {
+async function startRun(task, extra = {}) {
   try {
-    const current = state || (await rest('/state'))
-    const agent = current?.singles?.settings?.defaultAgent || 'claude-code'
-
-    await rest('/runs', { body: { agent, task, ...extra }, method: 'POST' })
+    await rest('/runs', { body: { task, ...extra }, method: 'POST' })
     await refresh()
     host.notify({ kind: 'info', message: `${TASK_LABEL[task] || task}을(를) 시작했습니다` })
   } catch (err) {
@@ -457,7 +454,7 @@ function PageHeader({ state, onRefresh, fetching }) {
   const runButton = (task, icon) =>
     h(
       Button,
-      { disabled: !state || runningTasks.has(task), onClick: () => void startRun(task, state), size: 'sm', variant: 'outline' },
+      { disabled: !state || runningTasks.has(task), onClick: () => void startRun(task), size: 'sm', variant: 'outline' },
       h(Codicon, { name: icon, size: '0.85rem' }),
       TASK_LABEL[task]
     )
@@ -1034,7 +1031,7 @@ function AppTell({ app, state }) {
         Button,
         {
           disabled: !note.trim(),
-          onClick: () => void startRun('update-application', state, { note: note.trim(), target: app.id }),
+          onClick: () => void startRun('update-application', { note: note.trim(), target: app.id }),
           size: 'sm',
           variant: 'default'
         },
@@ -1067,7 +1064,7 @@ function AppTell({ app, state }) {
 
 function AppPrep({ app, state }) {
   const p = app.prep
-  const make = () => void startRun('prep-application', state, { target: app.id })
+  const make = () => void startRun('prep-application', { target: app.id })
 
   return h(
     Section,
@@ -1156,7 +1153,7 @@ function AppRetro({ app, state }) {
             Button,
             {
               onClick: () =>
-                void startRun('update-application', state, {
+                void startRun('update-application', {
                   note: '결과가 나왔다. 회고 초안을 써 줘.',
                   target: app.id
                 }),

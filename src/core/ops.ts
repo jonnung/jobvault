@@ -403,7 +403,7 @@ export class RunBusyError extends Error {
   }
 }
 
-export function startRun(root: string, opts: { mode: string; agent: string; task: string; skills: string[] }, by: string): { id: string } {
+export function startRun(root: string, opts: { execution?: s.Run['execution']; mode: string; agent: string; task: string; skills: string[] }, by: string): { id: string } {
   return withLock(root, () => {
     const dir = abs(root, 'runs')
     if (existsSync(dir)) {
@@ -419,6 +419,7 @@ export function startRun(root: string, opts: { mode: string; agent: string; task
       ...stamp(by),
       id,
       mode: opts.mode,
+      execution: opts.execution,
       agent: opts.agent,
       task: opts.task,
       skills: opts.skills,
@@ -465,6 +466,15 @@ export function touchRun(root: string, id: string, by: string): boolean {
     if (run.status !== 'running') return false
     writeJsonAtomic(path, validate(s.run, touch(run, by), '실행'))
     return true
+  })
+}
+
+// 에이전트가 먼저 run finish 를 호출했더라도 마지막 사용량은 보존한다.
+export function recordExecution(root: string, id: string, execution: NonNullable<s.Run['execution']>) {
+  withLock(root, () => {
+    const path = abs(root, `runs/${validate(s.runId, id, '실행 id')}.json`)
+    const run = validate(s.run, readJson(path), '실행')
+    writeJsonAtomic(path, validate(s.run, touch({ ...run, execution }, 'system'), '실행'))
   })
 }
 
@@ -750,6 +760,10 @@ export function patchSingle(root: string, name: SingleName, patch: unknown, by: 
   const p = validate(patchSchema, patch, name)
   withLock(root, () => {
     const path = abs(root, def.path)
+    if (name === 'settings' && !existsSync(path)) {
+      const defaults = { defaultAgent: null, browser: 'ego-lite', mapSite: 'naver', theme: 'system' }
+      return writeSingle(root, name, applyPatch(defaults, p), by)
+    }
     if (!existsSync(path)) throw new ValidationError(name, [{ path: '', message: `${def.path}이 아직 없습니다. 처음 설정을 먼저 해 주세요` }])
     const current = validate(patchSchema, readJson(path), def.path)
     writeSingle(root, name, applyPatch(current, p), by)

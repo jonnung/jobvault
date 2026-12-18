@@ -296,7 +296,7 @@ def test_start_run_find_jobs(client: JobvaultClient, fake: FakeJobvault) -> None
         "agent": "claude-code",
     }
     request = fake.requests_to("POST", "/api/runs")[0]
-    assert request["body"] == {"task": "find-jobs", "agent": "claude-code", "ids": ["J-0001"]}
+    assert request["body"] == {"task": "find-jobs", "ids": ["J-0001"]}
 
 
 def test_start_run_research_company(client: JobvaultClient, fake: FakeJobvault) -> None:
@@ -309,7 +309,6 @@ def test_start_run_research_company(client: JobvaultClient, fake: FakeJobvault) 
     request = fake.requests_to("POST", "/api/runs")[0]
     assert request["body"] == {
         "task": "research-company",
-        "agent": "claude-code",
         "skills": ["company-blind"],
         "target": "datarize",
         "note": "빠르게",
@@ -330,7 +329,6 @@ def test_start_run_rescore_jobs(client: JobvaultClient, fake: FakeJobvault) -> N
     request = fake.requests_to("POST", "/api/runs")[0]
     assert request["body"] == {
         "task": "rescore-jobs",
-        "agent": "claude-code",
         "ids": ["J-0001", "J-0003"],
     }
 
@@ -340,7 +338,7 @@ def test_start_run_rescore_jobs_without_ids(client: JobvaultClient, fake: FakeJo
 
     assert result["ok"] is True
     request = fake.requests_to("POST", "/api/runs")[0]
-    assert request["body"] == {"task": "rescore-jobs", "agent": "claude-code"}
+    assert request["body"] == {"task": "rescore-jobs"}
 
 
 def test_start_run_schema_leaves_agent_to_settings() -> None:
@@ -356,7 +354,7 @@ def test_start_run_uses_default_agent_from_settings(client: JobvaultClient, fake
 
     assert result["agent"] == "codex"
     request = fake.requests_to("POST", "/api/runs")[0]
-    assert request["body"]["agent"] == "codex"
+    assert "agent" not in request["body"]
 
 
 def test_start_run_busy_is_reported() -> None:

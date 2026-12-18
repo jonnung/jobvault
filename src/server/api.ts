@@ -1,3 +1,4 @@
+import { preset } from '../shared/schema/misc.ts'
 // 화면에서 고친 것을 저장하는 길. 모두 core/ops 를 거쳐 규격 검사 뒤에 쓴다. 누가 바꿨는지는 user.
 // 요청 몸체와 주소의 값은 라우트마다 zod 스키마로 입구에서 검사하고, 맞지 않으면 400으로 돌려보낸다
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -88,13 +89,15 @@ const agentId = z.enum(AGENT_IDS)
 const modelKeyBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), key: z.string().nullable() })
 const modelModelsBody = z.strictObject({ provider: z.enum(['openai-compatible', 'anthropic', 'openai']), baseUrl: z.string().nullable() })
 const researchRun = z.object({
-  agent: agentId,
+  agent: agentId.optional(),
+  preset: preset.optional(),
   task: z.enum(['find-jobs', 'update-jobs']),
   ids: z.array(jobId).max(500).optional(),
   skipLogin: z.array(skillName).max(100).optional(),
 })
 const agentRun = z.object({
-  agent: agentId,
+  agent: agentId.optional(),
+  preset: preset.optional(),
   task: z.enum(TASKS),
   skills: z.array(skillName).max(100).optional(),
   target: z.string().max(500).nullable().optional(),
@@ -420,11 +423,11 @@ export function mountRunApi(app: Hono, root: string, repoRoot: string) {
     try {
       if (raw.task === 'find-jobs' || raw.task === 'update-jobs') {
         const b = parsed(researchRun, raw, '실행')
-        const r = startResearch({ root, repoRoot, agent: b.agent, task: b.task, ids: b.ids, skipLogin: b.skipLogin ?? [] })
+        const r = startResearch({ root, repoRoot, agent: b.agent, preset: b.preset, task: b.task, ids: b.ids, skipLogin: b.skipLogin ?? [] })
         return c.json({ ok: true, ...r })
       }
       const b = parsed(agentRun, raw, '실행')
-      const r = startAgentRun({ root, repoRoot, agent: b.agent, task: b.task, skills: b.skills, target: b.target ?? null, note: b.note, skipLogin: b.skipLogin ?? [], ids: b.ids })
+      const r = startAgentRun({ root, repoRoot, agent: b.agent, preset: b.preset, task: b.task, skills: b.skills, target: b.target ?? null, note: b.note, skipLogin: b.skipLogin ?? [], ids: b.ids })
       return c.json({ ok: true, ...r })
     } catch (e) {
       if (e instanceof RunError) return c.json({ ok: false, code: e.code, message: e.message }, 409)

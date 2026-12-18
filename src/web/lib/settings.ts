@@ -4,24 +4,9 @@ import type { Settings } from './types.ts'
 
 type Body<T> = Omit<T, 'schemaVersion' | 'createdAt' | 'updatedAt' | 'updatedBy'>
 
-// 설정 파일이 아직 없을 때 처음 만드는 값. 규격의 기본값과 같다
-export const DEFAULT_SETTINGS: Body<Settings> = {
-  defaultAgent: null,
-  browser: 'ego-lite',
-  mapSite: 'naver',
-  theme: 'system',
-  search: { sort: 'latest', limitPerSite: 30, limitPerRun: 30 },
-  claudeModel: 'sonnet',
-  schedule: { enabled: false, time: '09:00' },
-  notify: true,
-  model: null,
-}
-
-// 파일이 있으면 바꾼 칸만 보내고, 없으면 기본값에 바꾼 칸을 얹어 만든다
-export function saveSettings(current: Settings | undefined, partial: Partial<Body<Settings>>) {
-  return current
-    ? api.patchSingle('settings', partial)
-    : api.putSingle('settings', { ...DEFAULT_SETTINGS, ...partial })
+// 최초 생성도 서버에서 잠금 안에 처리한다. 화면 갱신 전 연속 저장해도 앞선 변경을 보존한다.
+export function saveSettings(partial: Partial<Body<Settings>>) {
+  return api.patchSingle('settings', partial)
 }
 
 // 첫 단계 칸 가운데 값이 달라진 것만 모은다. 안쪽 값은 내용으로 견준다

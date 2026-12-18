@@ -547,10 +547,7 @@ def _start_run(args: dict, client: JobvaultClient) -> dict:
     task = _text(args.get("task")).strip()
     if task not in RUN_TASKS:
         raise ValueError(f"task는 {'/'.join(RUN_TASKS)} 중 하나여야 합니다")
-    settings = _dict(_dict(_state(client).get("singles")).get("settings"))
-    agent = _text(settings.get("defaultAgent")).strip() or "claude-code"
-
-    body: dict[str, Any] = {"task": task, "agent": agent}
+    body: dict[str, Any] = {"task": task}
     if task in ("find-jobs", "update-jobs", "rescore-jobs"):
         ids = args.get("ids")
         if isinstance(ids, list) and ids:
@@ -571,7 +568,7 @@ def _start_run(args: dict, client: JobvaultClient) -> dict:
 
     result = _dict(client.post("/api/runs", body))
     run_id = result.get("id")
-    return {"ok": True, "run_id": run_id, "task": task, "agent": agent}
+    return {"ok": True, "run_id": run_id, "task": task, "agent": result.get("agent")}
 
 
 def _run_status(args: dict, client: JobvaultClient) -> dict:
@@ -595,6 +592,7 @@ def _run_status(args: dict, client: JobvaultClient) -> dict:
             **_run_brief(run),
             "mode": run.get("mode"),
             "agent": run.get("agent"),
+            "execution": run.get("execution"),
             "steps": [
                 {
                     "phase": s.get("phase"),

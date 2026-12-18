@@ -61,7 +61,7 @@ export const api = {
   listModels: (provider: string, baseUrl: string | null) => call<{ ok: true; models: string[] }>('POST', '/api/model/models', { provider, baseUrl }),
   measureCommute: (companyId: string) => call<{ started: boolean }>('POST', `/api/companies/${companyId}/commute`, {}),
   commuteMeasuring: () => call<string[]>('GET', '/api/commute/measuring'),
-  startRun: (body: { agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
+  startRun: (body: { preset?: import('../../shared/presets.ts').Tier; agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
   stopRun: (id: string) => call('POST', `/api/runs/${id}/stop`),
   // 기록 파일이 아직 없으면(404) 빈 목록, 그 밖의 실패는 오류를 던진다
   runLog: async (id: string) => {
