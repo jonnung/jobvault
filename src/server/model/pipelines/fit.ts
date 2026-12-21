@@ -1,4 +1,8 @@
 // 적합도 파이프라인(docs/model-mode.md §3.7). 공고 하나에 대해 모델이 점수와 근거를 매기고 jobs/<id>.json에 저장한다.
+import { isDeepStrictEqual } from 'node:util'
+import { job } from '../../../shared/schema/index.ts'
+import { basisAt } from '../../../core/rescore.ts'
+import { isFitStale } from '../../../shared/fitFreshness.ts'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import * as ops from '../../../core/ops.ts'
@@ -28,7 +32,7 @@ function fitMaterial(root: string, jobId: string): string {
   add('career', 'profile/career.json')
   add('preferences', 'profile/preferences.json')
   const job = readJson(abs(root, `jobs/${jobId}.json`)) as Record<string, unknown>
-  const rest = withoutMeta(job)
+  const { fit: previousFit, ...rest } = withoutMeta(job)
   parts.push(`### 공고\n${clip(JSON.stringify(rest, null, 2), LIMITS.job)}`)
   return parts.join('\n\n')
 }
@@ -40,6 +44,7 @@ export async function scoreFit(ctx: StageCtx, jobId: string): Promise<'scored' |
     skillSection(ctx.repoRoot, 'job-fit', '점수 기준'),
     skillSection(ctx.repoRoot, 'job-fit', '쓰는 법'),
   ].join('\n\n')
+  const basis = basisAt(ctx.root)
   const user = fitMaterial(ctx.root, jobId)
   const out = await ctx.client.callJson({
     label: `적합도 ${jobId}`,
@@ -50,9 +55,14 @@ export async function scoreFit(ctx: StageCtx, jobId: string): Promise<'scored' |
     maxTokens: 2000,
     signal: ctx.signal,
   })
-  if (out.score === null) return 'skipped'
+  if (out.score === null || ctx.signal.aborted) return 'skipped'
+  if (basis !== basisAt(ctx.root)) throw new ops.ValidationError(jobId, [{ path: 'profile', message: '평가 중 프로필이 바뀌었습니다' }])
   const reasons = out.reasons.map((s) => s.trim()).filter((s) => s !== '')
   const gaps = out.gaps.map((s) => s.trim()).filter((s) => s !== '')
   ops.setJob(ctx.root, jobId, { fit: { score: out.score, reasons, gaps, scoredAt: new Date().toISOString() } }, ctx.actor)
+  const saved = job.parse(readJson(abs(ctx.root, `jobs/${jobId}.json`))).fit
+  if (!saved || isFitStale(saved, basis) || saved.score !== out.score || !isDeepStrictEqual(saved.reasons, reasons) || !isDeepStrictEqual(saved.gaps, gaps)) {
+    throw new ops.ValidationError(jobId, [{ path: 'fit', message: '저장한 적합도 확인 실패' }])
+  }
   return 'scored'
 }

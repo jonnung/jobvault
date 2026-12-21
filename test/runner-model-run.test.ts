@@ -210,9 +210,45 @@ describe('startAgentRun: model', () => {
     expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'commute', skills: [] })).toThrow(RunError)
   })
 
+  it('좌표 자동 저장과 동일한 조건 재저장은 기준을 유지하고 실제 변경만 갱신한다', () => {
+    const path = join(root, 'profile', 'preferences.json')
+    const read = () => JSON.parse(readFileSync(path, 'utf8'))
+    const old = '2020-01-01T00:00:00+09:00'
+    writeFileSync(path, JSON.stringify({ ...read(), createdAt: old, updatedAt: old }))
+    const commute = { ...preferences.commute, fromCoords: { lat: 37, lng: 127 } }
+    ops.patchSingle(root, 'preferences', { commute }, 'system')
+    expect(read()).toMatchObject({ updatedAt: old, commute })
+    ops.setSingle(root, 'preferences', { ...preferences, commute }, actor)
+    expect(read().updatedAt).toBe(old)
+    ops.patchSingle(root, 'preferences', { commute: { ...commute, maxMinutes: 77 } }, actor)
+    expect(read().updatedAt).not.toBe(old)
+  })
+
   it('다시 매길 공고가 없으면 실행을 만들지 않고 nothing-to-do', () => {
     expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs', skills: [] })).toThrow(RunError)
     expect(() => startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs', skills: [] })).toThrow('다시 매길 공고가 없습니다')
+  })
+
+  it('40건이 넘어도 끝까지 재평가하고 기존 점수를 판단 자료에 넣지 않는다', async () => {
+    for (let i = 0; i < 73; i++) setStaleFit(addJob())
+    lastClient = new FakeModelClient({ responses: () => ({ score: 85, reasons: ['경력 일치'], gaps: [] }) })
+    const { id } = startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs' })
+    await waitForRunClosed(id)
+    expect(readRun(id)).toMatchObject({ status: 'done', steps: [{ updated: 73 }] })
+    expect(lastClient.calls).toHaveLength(73)
+    expect(lastClient.calls[0]?.user).not.toContain('예전 이력으로 매김')
+    expect(ops.loadJobs(root).every(j => j.fit?.score === 85)).toBe(true)
+  })
+
+  it('점수가 없으면 기존 점수를 유지하고 실제 저장한 수만 보고한다', async () => {
+    const a = addJob(), b = addJob()
+    setStaleFit(a); setStaleFit(b)
+    lastClient = new FakeModelClient({ responses: [{ score: null, reasons: [], gaps: [] }, { score: 85, reasons: ['경력 일치'], gaps: [] }] })
+    const { id } = startAgentRun({ root, repoRoot: repo, agent: 'model', task: 'rescore-jobs' })
+    await waitForRunClosed(id)
+    expect(readRun(id)).toMatchObject({ status: 'failed', steps: [{ status: 'failed', updated: 1 }] })
+    expect(readRun(id).errors.join()).toContain(a)
+    expect(ops.loadJobs(root).map(j => j.fit?.score)).toEqual([50, 85])
   })
 
   it('rescore-jobs 는 대상마다 적합도를 다시 매기고 done 으로 닫힌다', async () => {

@@ -8,6 +8,12 @@ import { normalizeUrl } from './normalize.ts'
 
 export type InboxItem = { file: string; skill: string; site: string; url: string; title: string; collectedAt: string }
 
+// 병렬 수집기의 반올림 합이 실행 상한을 넘지 않도록 한다. read.ts 소스는 뒤에서 남은 몫을 쓴다.
+export function collectionLimits(room: number, perSite: number, collectors: number, manual: number): number[] {
+  const total = collectors + manual
+  return Array.from({ length: collectors }, (_, i) => Math.min(perSite, Math.floor(room / total) + (i < room % total ? 1 : 0)))
+}
+
 export function inboxDir(root: string): string {
   return abs(root, 'inbox')
 }

@@ -60,6 +60,17 @@ describe('closeOrphanRuns', () => {
 })
 
 describe('closeIfOpen', () => {
+  it('find-jobs는 수집 실패 또는 미처리 오류를 성공으로 닫지 않는다', () => {
+    for (const failed of [true, false]) {
+      const root = vault()
+      const { id } = ops.startRun(root, { mode: 'button', agent: 'codex', task: 'find-jobs', skills: [] }, 'system')
+      if (failed) ops.stepRun(root, id, { skill: 'source-remember', phase: 'collect', status: 'failed' }, 'system')
+      closeIfOpen(root, id, 'done', failed ? [] : ['판단하지 못한 공고 30건'])
+      expect(readRun(root, id).status).toBe('failed')
+      expect(readRun(root, id).errors.join()).toContain(failed ? 'source-remember' : '30건')
+    }
+  })
+
   const readRun = (root: string, id: string) => JSON.parse(readFileSync(join(root, 'runs', `${id}.json`), 'utf8')) as { status: string; errors: string[] }
 
   it('실행 전부터 있던 검사 오류는 이번 실행 탓으로 세지 않는다', () => {

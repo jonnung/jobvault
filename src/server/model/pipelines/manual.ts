@@ -7,7 +7,7 @@ import { z } from 'zod'
 import * as ops from '../../../core/ops.ts'
 import { abs, readJson } from '../../../core/store.ts'
 import { filterSeen } from '../../../core/seen.ts'
-import { writeInbox } from '../../../core/inbox.ts'
+import { listInbox, writeInbox } from '../../../core/inbox.ts'
 import { listSkills } from '../../../core/skills.ts'
 import { skillScript } from '../../healApproval.ts'
 import { COMMON_RULES, clip, skillSection } from '../prompts.ts'
@@ -69,6 +69,11 @@ export async function readManualSource(
   skill: string,
   deps?: { run?: ScriptRunner },
 ): Promise<{ queued: number }> {
+  const settingsPath = abs(ctx.root, 'settings.json')
+  const settings = existsSync(settingsPath) ? readJson(settingsPath) as { search?: { limitPerRun?: number; limitPerSite?: number } } : null
+  const remaining = (settings?.search?.limitPerRun ?? 30) - listInbox(ctx.root).length
+  const limit = Math.min(remaining, settings?.search?.limitPerSite ?? 30, MAX_DETAILS)
+  if (limit <= 0) return { queued: 0 }
   const run = deps?.run ?? runScript
   const scriptFile = skillScript(ctx.repoRoot, skill, 'scripts/read.ts')
   if (scriptFile === null) {
@@ -111,7 +116,7 @@ export async function readManualSource(
   // 3. 이미 본 공고 거르고 앞 MAX_DETAILS 건만
   const links = collectLinks(listJson)
   const { fresh } = filterSeen(ctx.root, links)
-  const targets = fresh.slice(0, MAX_DETAILS)
+  const targets = fresh.slice(0, limit)
 
   // 4. 각각 상세를 읽어 대기열에 넣는다. 한 주소 실패는 건너뛰고 수만 남긴다
   let written = 0

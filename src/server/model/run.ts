@@ -2,9 +2,10 @@
 // 파이프라인들(pipelines/)이 stages.ts 를 쓰므로, 조립은 stages.ts 가 아니라 여기에 둔다(순환 피하기).
 // 스크립트 실행·로그인 확인은 deps 로 바꿀 수 있다(시험에서 가짜로 바꾼다).
 import * as ops from '../../core/ops.ts'
+import { prefilterInbox } from '../../core/prefilter.ts'
 import * as s from '../../shared/schema/index.ts'
 import { abs, readJson } from '../../core/store.ts'
-import { computeTodo, type CompanyTodo, type Todo } from '../../core/todo.ts'
+import { LIMITS, computeTodo, type CompanyTodo, type Todo } from '../../core/todo.ts'
 import { ModelError } from './client.ts'
 import { readManualSources } from './pipelines/manual.ts'
 import { judgeAll } from './pipelines/judge.ts'
@@ -16,11 +17,11 @@ import { prepareQuery } from './pipelines/prepare.ts'
 import { type ScriptRunner } from './scripts.ts'
 import { type StageCtx, forEachItem, step } from './stages.ts'
 
-export type ResearchStageDeps = { run?: ScriptRunner; research?: ResearchDeps }
+export type ResearchStageDeps = { run?: ScriptRunner; research?: ResearchDeps; onBatch?: (files: string[]) => void }
 export type SingleTaskDeps = ResearchStageDeps & {
   extractText?: (file: string) => Promise<string | null>
   commute?: (ids: string[] | null) => Promise<void>
-  rescore?: { ids: string[]; left: number }
+  rescore?: { ids: string[] }
 }
 
 // heal_policy(docs/model-mode.md §1): 모델 실행은 스크립트를 고치지 않는다.
@@ -79,17 +80,26 @@ export async function runResearchStage(
     // 1. 스크립트 없는 소스 읽기 → 대기열에 넣은 공고도 judge 되게 todo 를 다시 구한다
     const r = await guard(ctx, '수동 소스 읽기', () => readManualSources(ctx, todo.manualSources, deps?.run ? { run: deps.run } : undefined).then(() => {}))
     if (r === 'abort') return
+    // 자동 수집에서 이미 읽은 상세가 수동 예산으로 돌아가지 않도록 수동 수집 뒤에 거른다.
+    if (todo.manualSources.length) {
+      const pre = prefilterInbox(ctx.root, 'system')
+      if (pre.removed.length) ctx.log(`collect  조건에 안 맞는 공고 ${pre.removed.length}건을 뺐습니다(${[...new Set(pre.removed.map((r) => r.note))].join(', ')}). 남은 것 ${pre.left}건`)
+    }
     todo = computeTodo(ctx.root, ctx.repoRoot, task, { runId: ctx.runId, skip: o.skip, ids: o.ids })
     if (ctx.signal.aborted) return
     // 2. 공고 고르기
     const judged = await guard(ctx, '공고 고르기', async () => {
+      deps?.onBatch?.(todo.judge.map(item => item.file))
       const { created } = await judgeAll(ctx, todo.judge)
       // 3. 이번에 만든 공고의 적합도(job-fit 스킬, phase 없음)
       if (created.length > 0) {
-        await forEachItem(ctx, '적합도 매기기', created, async (jobId) => {
-          const result = await scoreFit(ctx, jobId)
-          step(ctx, { skill: 'job-fit', phase: null, status: result === 'scored' ? 'done' : 'skipped', updated: result === 'scored' ? 1 : 0 })
+        let scored = 0
+        const fits = await forEachItem(ctx, '적합도 매기기', created, async (jobId) => {
+          if (await scoreFit(ctx, jobId) === 'scored') scored++
         })
+        const missing = created.length - fits.ok
+        step(ctx, { skill: 'job-fit', phase: null, status: missing ? 'failed' : scored ? 'done' : 'skipped', updated: scored,
+          note: missing ? `적합도 미완료 ${missing}건` : '' })
       }
     })
     if (judged === 'abort') return
@@ -122,13 +132,21 @@ export async function runSingleTask(
 ): Promise<void> {
   switch (task) {
     case 'rescore-jobs': {
-      // runner 가 시작 시점의 대상을 deps.rescore 로 넘긴다. 모델이 대상마다 적합도를 다시 매긴다
       const ids = deps?.rescore?.ids ?? []
-      const left = deps?.rescore?.left ?? 0
-      step(ctx, { skill: 'job-fit', phase: null, status: 'running', note: `다시 매길 공고 ${ids.length}건` })
-      const results = await forEachItem(ctx, '적합도 다시 매기기', ids, async (id) => { await scoreFit(ctx, id) })
-      if (results.stopped !== null) ctx.log(`적합도 다시 매기기를 멈췄습니다(${results.stopped}). 남은 공고는 다음 실행에서 합니다`)
-      step(ctx, { skill: 'job-fit', phase: null, status: results.failed > 0 ? 'failed' : 'done', updated: results.ok, note: left > 0 ? `남은 공고 ${left}건은 다음 실행에서 합니다` : undefined })
+      const pending = new Set(ids)
+      const progress = () => step(ctx, { skill: 'job-fit', phase: null, status: 'running', updated: ids.length - pending.size, note: `다시 매길 공고 ${ids.length}건` })
+      progress()
+      for (let offset = 0; offset < ids.length; offset += LIMITS.rescore) {
+        const batch = ids.slice(offset, offset + LIMITS.rescore)
+        const result = await forEachItem(ctx, '적합도 다시 매기기', batch, async id => {
+          if (await scoreFit(ctx, id) === 'scored') pending.delete(id)
+          progress()
+        })
+        if (result.stopped) break
+      }
+      const failed = pending.size > 0
+      step(ctx, { skill: 'job-fit', phase: null, status: failed ? 'failed' : 'done', updated: ids.length - pending.size,
+        note: failed ? `미완료 ${pending.size}건: ${[...pending].slice(0, 10).join(', ')}` : `다시 매길 공고 ${ids.length}건` })
       return
     }
     case 'import-resume':

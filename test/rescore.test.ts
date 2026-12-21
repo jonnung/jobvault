@@ -55,6 +55,13 @@ describe('basisAt', () => {
 })
 
 describe('rescoreTargets: 일괄', () => {
+  it('메모만 저장해도 기존 점수를 다시 매긴 것으로 처리하지 않는다', () => {
+    const id = add(1)
+    setBasis('2026-12-10T00:00:00Z')
+    setStaleFit(id)
+    ops.setJob(root, id, { note: '확인 중' }, by)
+    expect(rescoreTargets(root, null).ids).toEqual([id])
+  })
   it('열린 공고 중 적합도가 낡은 것만 고른다(적합도가 없는 공고, 닫힌 공고, 합쳐진 공고는 뺀다)', () => {
     const a = add(1)
     const b = add(2)

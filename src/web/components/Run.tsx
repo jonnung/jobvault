@@ -381,7 +381,7 @@ function RunPreview({ req, state, todo }: { req: Request; state: VaultState; tod
           ? <p>고른 공고 {req.ids.length}건의 적합도를 지금 이력으로 다시 매깁니다.</p>
           : <>
             <p>적합도가 낡은 공고를 지금 이력으로 다시 매깁니다.</p>
-            <p className="app-muted">한 번에 40건까지 하고, 남은 공고는 다음 실행에서 합니다.</p>
+            <p className="app-muted">40건씩 나누어 마지막 공고까지 자동으로 진행합니다.</p>
           </>}
       </div>
     )

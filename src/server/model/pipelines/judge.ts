@@ -8,6 +8,7 @@ import { type InboxItem } from '../../../core/inbox.ts'
 import { abs, readJson } from '../../../core/store.ts'
 import { COMMON_RULES, clip, skillSection } from '../prompts.ts'
 import { findCompanyByName, newCompanyId } from '../companies.ts'
+import { redact } from '../../cliUsage.ts'
 import { type StageCtx, step, forEachItem } from '../stages.ts'
 
 // 모델이 뽑는 공고 정보. id, url, 출처, postingId, runId, 좌표는 서버가 채우므로 묻지 않는다
@@ -132,8 +133,13 @@ export async function judgeAll(ctx: StageCtx, items: InboxItem[]): Promise<{ cre
     step(ctx, { skill, phase: 'judge', status: 'running' })
     let added = 0
     let updated = 0
+    let note = ''
     const r = await forEachItem(ctx, `공고 고르기 ${skill}`, list, async (item) => {
-      const { action, id } = await judgeItem(ctx, item)
+      const { action, id } = await judgeItem(ctx, item).catch((e: unknown) => {
+        const reason = e instanceof ops.ValidationError ? e.issues.map(i => i.path).join(', ') : e instanceof Error ? e.message : '판단 실패'
+        if (!note) note = redact(`${item.file}: ${reason}`).slice(0, 250)
+        throw e
+      })
       if (action === 'created' || action === 'created-possible-duplicate') {
         added++
         created.push(id)
@@ -141,7 +147,7 @@ export async function judgeAll(ctx: StageCtx, items: InboxItem[]): Promise<{ cre
         updated++
       }
     })
-    step(ctx, { skill, phase: 'judge', status: r.failed > 0 || r.stopped !== null ? 'failed' : 'done', added, updated })
+    step(ctx, { skill, phase: 'judge', status: r.failed > 0 || r.stopped !== null ? 'failed' : 'done', added, updated, note })
   }
   return { created }
 }

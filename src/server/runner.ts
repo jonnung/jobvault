@@ -1,3 +1,4 @@
+import { researchCli } from './researchCli.ts'
 import { captureCli, redact } from './cliUsage.ts'
 import { presets, savedTier, type Tier } from '../shared/presets.ts'
 // 화면의 버튼으로 에이전트를 실행한다. 지원: Claude Code, Codex CLI, AI 모델 직접 호출
@@ -357,30 +358,30 @@ export function startAgentRun(request: { root: string; repoRoot: string; agent?:
 
   // rescore-jobs: 시작 시점에 대상을 정한다. 대상이 없으면 실행 기록을 만들지 않고 거절한다
   let rescoreIds: string[] | null = null
-  let rescoreLeft = 0
   if (opts.task === 'rescore-jobs') {
-    const t = rescoreTargets(opts.root, opts.ids ?? null)
+    const t = rescoreTargets(opts.root, opts.ids ?? null, Infinity)
     if (t.ids.length === 0) throw new RunError('nothing-to-do', '다시 매길 공고가 없습니다')
     rescoreIds = t.ids
-    rescoreLeft = t.left
   }
   const before = errorKeys(opts.root)
   const id = startRunOrBusy(opts.root, { mode: 'button', execution, agent: opts.agent, task: opts.task, skills })
   rememberBaseline(id, before)
   startHeartbeat(opts.root, id)
-  if (opts.agent === 'model' && opened !== null) {
+  if (opened || opts.task === 'rescore-jobs') {
     const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
     const note = (text: string) => log.write(JSON.stringify({ type: 'jobvault', text: redact(text) }) + '\n')
-    note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
+    if (opened) note(`AI 모델 직접 호출: ${opened.cfg.provider} ${opened.cfg.model}`)
+    const client = opened?.client ?? (agent !== 'model' ? researchCli(agent, execution!, note, () => saveUsage(opts.root, id, execution!)) : null)
+    if (!client) throw new Error('재평가 클라이언트 없음')
     const abort = new AbortController()
     // stopRun 이 killAll 을 부르므로 abort 가 전파된다. entry.stopped 이면 'stopped'로 닫는다
     const entry: Active = { children: new Set(), runId: id, stopped: false, abort }
     active.set(id, entry)
-    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: MODEL_ACTOR, client: opened.client, log: note, signal: abort.signal }
+    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: agent === 'model' ? MODEL_ACTOR : `agent:${agent}`, client, log: note, signal: abort.signal }
     void (async () => {
       let e: unknown = null
       try {
-        await runSingleTask(ctx, opts.task, { target: opts.target ?? null, note: opts.note ?? null, skills }, { commute: (ids) => machineCommute(ids, opts.root, opts.repoRoot, id, entry, note), rescore: { ids: rescoreIds ?? [], left: rescoreLeft } })
+        await runSingleTask(ctx, opts.task, { target: opts.target ?? null, note: opts.note ?? null, skills }, { commute: (ids) => machineCommute(ids, opts.root, opts.repoRoot, id, entry, note), rescore: { ids: rescoreIds ?? [] } })
       } catch (err) {
         e = err
       }
@@ -393,8 +394,7 @@ export function startAgentRun(request: { root: string; repoRoot: string; agent?:
     return { id, agent }
   }
 
-  // rescore-jobs 는 시작 시점에 고른 공고 id 를 대상으로 알려 준다(buildPrompt 의 「대상:」 줄)
-  const prompt = buildPrompt(id, opts.task, skills, opts.task === 'rescore-jobs' ? (rescoreIds ?? []).join(', ') : opts.target ?? null, opts.root, opts.note ?? null, opts.repoRoot)
+  const prompt = buildPrompt(id, opts.task, skills, opts.target ?? null, opts.root, opts.note ?? null, opts.repoRoot)
   const cmd = commandFor(opts.agent, prompt, opts.repoRoot, opts.root, opts.task, execution)
   const log = createWriteStream(join(opts.root, 'runs', `${id}.log`))
   log.write(`$ ${cmd.bin} ${opts.agent === 'claude-code' ? '-p …' : 'exec …'}\n${redact(prompt)}\n\n`)
@@ -409,7 +409,6 @@ export function startAgentRun(request: { root: string; repoRoot: string; agent?:
   child.on('close', (code) => {
     active.delete(id)
     saveUsage(opts.root, id, execution!)
-    if (opts.task === 'rescore-jobs' && rescoreLeft > 0) log.write(`\n남은 공고 ${rescoreLeft}건은 다음 실행에서 합니다\n`)
     log.end(`\n[끝남: 종료 코드 ${code}]\n`, () => {
       const error = failure(code)
       closeIfOpen(opts.root, id, error ? 'failed' : 'done', error ? [error] : [])
@@ -477,6 +476,11 @@ export function closeIfOpen(root: string, id: string, status: 'done' | 'failed' 
   try { raw = JSON.parse(readFileSync(path, 'utf8')) } catch { return }
   const run = s.run.safeParse(raw)
   if (!run.success || run.data.status !== 'running') return
+  if ((run.data.task === 'find-jobs' || run.data.task === 'rescore-jobs') && status === 'done') {
+    const failures = run.data.steps.filter((s) => s.status === 'failed' || s.status === 'running')
+    errors = [...errors, ...failures.map((s) => `${s.skill} ${s.phase ?? ''} 미완료: ${s.note || s.status}`)]
+    if (errors.length) status = 'failed'
+  }
   const bad = newErrors(root, before)
   const final = bad.length > 0 && status === 'done' ? 'check-failed' : status
   const lines = bad.length > 0 ? [`이번 실행이 남긴 기록에 고칠 것이 ${bad.length}건 있습니다`, ...bad.slice(0, 20).map((i) => `${i.file} ${i.path}: ${i.message}`)] : []
@@ -709,14 +713,16 @@ export function startResearch(request: { root: string; repoRoot: string; agent?:
     child.on('error', (e) => { entry.children.delete(child); reject(e) })
   })
 
-  // 모델 실행 단계(docs/model-mode.md §3.7): 자식 프로세스 대신 서버가 runResearchStage 를 돌린다.
-  // actor 는 MODEL_ACTOR('agent:model'). abort 는 entry.abort 라 stopRun 이 멈추면 signal 이 끊긴다
-  const modelStage = (phase: 'prepare' | 'work'): Promise<void> => {
+  // 새 공고는 하네스와 관계없이 서버가 수집하고 건별 판단을 검증·저장한다.
+  const client = opened?.client ?? (opts.task === 'find-jobs' && agent !== 'model'
+    ? researchCli(agent, execution!, note, () => saveUsage(opts.root, id, execution!)) : null)
+  const batch = new Set<string>()
+  const judgeStage = (phase: 'prepare' | 'work'): Promise<void> => {
     if (entry.stopped) return Promise.reject(new Error('stopped'))
-    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: MODEL_ACTOR, client: opened!.client, log: note, signal: abort.signal }
-    return runResearchStage(ctx, opts.task, phase, { skip, ids: opts.ids ?? null })
+    if (!client) return agentStage(workPrompt(id, opts.task, opts.root, skip, opts.repoRoot))
+    const ctx: StageCtx = { root: opts.root, repoRoot: opts.repoRoot, runId: id, actor: agent === 'model' ? MODEL_ACTOR : `agent:${agent}`, client, log: note, signal: abort.signal }
+    return runResearchStage(ctx, opts.task, phase, { skip, ids: opts.ids ?? null }, { onBatch: files => files.forEach(file => batch.add(file)) })
   }
-  const judgeStage = (prompt: string, phase: 'prepare' | 'work'): Promise<void> => (opts.agent === 'model' ? modelStage(phase) : agentStage(prompt))
   const todo = () => computeTodo(opts.root, opts.repoRoot, opts.task, { runId: id, skip, ids: opts.ids ?? null })
 
   void (async () => {
@@ -725,10 +731,10 @@ export function startResearch(request: { root: string; repoRoot: string; agent?:
         const first = todo()
         if (first.queryNeeded.length > 0) {
           note(`검색 인자를 정합니다: ${first.queryNeeded.join(', ')}`)
-          await judgeStage(preparePrompt(id, opts.root, first.queryNeeded, skip, opts.repoRoot), 'prepare')
+          await judgeStage('prepare')
         }
         note('사이트를 읽습니다')
-        await machine([join(opts.repoRoot, 'scripts', 'research.ts'), 'find-jobs', '--run', id])
+        await machine([join(opts.repoRoot, 'scripts', 'research.ts'), 'find-jobs', '--run', id, ...(first.manualSources.length ? ['--defer-prefilter'] : []), ...skip.flatMap(name => ['--skip', name])])
       } else {
         note('공고를 다시 확인합니다')
         await machine([join(opts.repoRoot, 'scripts', 'research.ts'), 'update-jobs', '--run', id, ...(opts.ids?.length ? ['--ids', opts.ids.join(',')] : [])])
@@ -745,7 +751,7 @@ export function startResearch(request: { root: string; repoRoot: string; agent?:
           note(`출퇴근을 잽니다(에이전트와 함께): ${early.length}곳`)
           measuring.catch(() => { /* 아래에서 기다릴 때 다룬다 */ })
         }
-        await judgeStage(workPrompt(id, opts.task, opts.root, skip, opts.repoRoot), 'work')
+        await judgeStage('work')
         if (measuring) await measuring
       } else {
         note('에이전트가 할 일이 없어 에이전트를 띄우지 않았습니다')
@@ -755,8 +761,8 @@ export function startResearch(request: { root: string; repoRoot: string; agent?:
         note(`출퇴근을 잽니다: ${rest.length}곳`)
         await machine(commuteArgs(rest.map((c) => c.id)))
       }
-      const after = todo()
-      const leftover = after.judge.length > 0 ? [`판단하지 못한 공고 ${after.judge.length}건이 대기열에 남았습니다. 다음 실행이 먼저 처리합니다.`] : []
+      const pending = todo().judge.filter(item => batch.has(item.file)).length
+      const leftover = pending > 0 ? [`판단하지 못한 공고 ${pending}건이 대기열에 남았습니다. 다음 실행이 먼저 처리합니다.`] : []
       log.end(() => closeIfOpen(opts.root, id, 'done', leftover))
     } catch (e) {
       killAll(entry) // 함께 돌던 출퇴근 재기가 남아 있으면 멈춘다

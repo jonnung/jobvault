@@ -7,7 +7,7 @@ export type StageCtx = {
   repoRoot: string
   runId: string | null
   actor: string
-  client: ModelClient
+  client: Pick<ModelClient, 'callJson' | 'webResearch'>
   log: (text: string) => void
   signal: AbortSignal
 }

@@ -2,6 +2,7 @@
 import { migrateLegacySeen } from './seenStore.ts'
 import { existsSync, readdirSync, mkdirSync, writeFileSync, copyFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import * as s from '../shared/schema/index.ts'
 import { abs, readJson, writeJsonAtomic, withLock, nowIso } from './store.ts'
@@ -236,7 +237,8 @@ export function setJob(root: string, id: string, patch: unknown, by: string): vo
     const path = abs(root, `jobs/${validate(s.jobId, id, '공고 id')}.json`)
     if (!existsSync(path)) throw new ValidationError('공고', [{ path: 'id', message: `공고 ${id}가 없습니다` }])
     const current = validate(s.job, readJson(path), `jobs/${id}.json`)
-    const next = validate(s.job, touch(restampFit(applyPatch(current, p), nowIso()), by), '공고')
+    const patched = applyPatch(current, p)
+    const next = validate(s.job, touch(Object.hasOwn(p, 'fit') ? restampFit(patched, nowIso()) : patched, by), '공고')
     if (next.mergedInto !== null && next.mergedInto !== current.mergedInto) assertMergeTarget(root, id, next.mergedInto)
     writeJsonAtomic(path, next)
   })
@@ -566,7 +568,23 @@ function writeSingle(root: string, name: SingleName, body: Record<string, unknow
   const prev = existsSync(path) ? (readJson(path) as { createdAt?: string }) : null
   const { schemaVersion: _v, createdAt: _c, updatedAt: _u, updatedBy: _b, ...content } = body
   const next = { ...stamp(by), ...(prev?.createdAt ? { createdAt: prev.createdAt } : {}), ...content }
-  writeJsonAtomic(path, validate(def.schema as z.ZodType, next, name))
+  const checked = validate(def.schema as z.ZodType, next, name)
+  // 세 프로필의 updatedAt은 평가 기준 시각이다. 좌표 캐시와 메타만 달라지면 이전 시각을 유지한다.
+  if (prev && (name === 'me' || name === 'career' || name === 'preferences')) {
+    const prior = def.schema.safeParse(prev)
+    if (prior.success) {
+      const material = (doc: Record<string, unknown>) => {
+        const { schemaVersion, createdAt, updatedAt, updatedBy, ...fields } = doc
+        if (name === 'preferences') fields.commute = { ...(fields.commute as object), fromCoords: null }
+        return fields
+      }
+      if (isDeepStrictEqual(material(prior.data), material(next))) {
+        writeJsonAtomic(path, { ...next, updatedAt: prior.data.updatedAt })
+        return
+      }
+    }
+  }
+  writeJsonAtomic(path, checked)
 }
 
 export function setSourceEnabled(root: string, skill: string, enabled: boolean, by: string): void {
