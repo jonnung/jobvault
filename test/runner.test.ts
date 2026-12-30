@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as ops from '../src/core/ops.ts'
-import { subscriptionEnv, closeOrphanRuns, closeIfOpen, errorKeys, rememberBaseline, claudePermissions, commandFor, CLAUDE_TOOL_GUIDE, READERS, buildPrompt, workPrompt, UNTRUSTED_WEB } from '../src/server/runner.ts'
+import { agentEnv, closeOrphanRuns, closeIfOpen, errorKeys, rememberBaseline, claudePermissions, commandFor, CLAUDE_TOOL_GUIDE, READERS, buildPrompt, workPrompt, UNTRUSTED_WEB } from '../src/server/runner.ts'
 import { readRunLog } from '../src/server/runlog.ts'
 
 const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY', 'CLAUDE_CODE_USE_BEDROCK']
 
-describe('subscriptionEnv', () => {
+describe('agentEnv', () => {
   let saved: Record<string, string | undefined> = {}
   beforeEach(() => {
     saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
@@ -20,23 +20,23 @@ describe('subscriptionEnv', () => {
     }
   })
 
-  it('구독 로그인만 쓰도록 API 키와 다른 공급자 설정을 뺀다', () => {
+  it('API 키 변수를 지우지 않는다(구독 전용 정책 폐기)', () => {
     process.env.ANTHROPIC_API_KEY = 'x'
     process.env.ANTHROPIC_BASE_URL = 'https://proxy.example'
     process.env.OPENAI_API_KEY = 'y'
     process.env.CLAUDE_CODE_USE_BEDROCK = '1'
-    const env = subscriptionEnv({ JOBVAULT_RUN_ID: 'RUN-1' })
-    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
-    expect(env.ANTHROPIC_BASE_URL).toBeUndefined()
-    expect(env.OPENAI_API_KEY).toBeUndefined()
-    expect(env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
+    const env = agentEnv({ JOBVAULT_RUN_ID: 'RUN-1' })
+    expect(env.ANTHROPIC_API_KEY).toBe('x')
+    expect(env.ANTHROPIC_BASE_URL).toBe('https://proxy.example')
+    expect(env.OPENAI_API_KEY).toBe('y')
+    expect(env.CLAUDE_CODE_USE_BEDROCK).toBe('1')
     expect(env.JOBVAULT_RUN_ID).toBe('RUN-1')
   })
 
   it('서버 자신의 환경(process.env)은 바꾸지 않는다', () => {
     process.env.ANTHROPIC_API_KEY = 'x'
     process.env.ANTHROPIC_BASE_URL = 'https://proxy.example'
-    subscriptionEnv({})
+    agentEnv({})
     expect(process.env.ANTHROPIC_API_KEY).toBe('x')
     expect(process.env.ANTHROPIC_BASE_URL).toBe('https://proxy.example')
   })
@@ -60,6 +60,17 @@ describe('closeOrphanRuns', () => {
 })
 
 describe('closeIfOpen', () => {
+  it('find-jobs는 수집 실패 또는 미처리 오류를 성공으로 닫지 않는다', () => {
+    for (const failed of [true, false]) {
+      const root = vault()
+      const { id } = ops.startRun(root, { mode: 'button', agent: 'codex', task: 'find-jobs', skills: [] }, 'system')
+      if (failed) ops.stepRun(root, id, { skill: 'source-remember', phase: 'collect', status: 'failed' }, 'system')
+      closeIfOpen(root, id, 'done', failed ? [] : ['판단하지 못한 공고 30건'])
+      expect(readRun(root, id).status).toBe('failed')
+      expect(readRun(root, id).errors.join()).toContain(failed ? 'source-remember' : '30건')
+    }
+  })
+
   const readRun = (root: string, id: string) => JSON.parse(readFileSync(join(root, 'runs', `${id}.json`), 'utf8')) as { status: string; errors: string[] }
 
   it('실행 전부터 있던 검사 오류는 이번 실행 탓으로 세지 않는다', () => {
@@ -67,8 +78,10 @@ describe('closeIfOpen', () => {
     writeFileSync(join(root, 'stray.txt'), '정해진 자리가 아닌 파일') // 실행 전부터 있던 오류
     const before = errorKeys(root)
     expect(before.size).toBeGreaterThan(0)
+    // finishRun은 실행을 시작한 뒤 저장한 이력만 인정한다. 같은 초에 끝나는지에 의존하지 않는다.
     const id = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, 'system').id
     rememberBaseline(id, before)
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, 'system')
     closeIfOpen(root, id, 'done', [])
     expect(readRun(root, id).status).toBe('done')
   })
@@ -79,6 +92,7 @@ describe('closeIfOpen', () => {
     const before = errorKeys(root)
     const id = ops.startRun(root, { mode: 'button', agent: 'claude-code', task: 'import-resume', skills: [] }, 'system').id
     rememberBaseline(id, before)
+    ops.setSingle(root, 'career', { experiences: [], projects: [], education: [], certifications: [] }, 'system')
     writeFileSync(join(root, 'new.txt'), '이번 실행이 만든 것')
     closeIfOpen(root, id, 'done', [])
     const run = readRun(root, id)
@@ -104,6 +118,13 @@ describe('에이전트 권한', () => {
     expect(p.allowed).toContain('Write(.agents/skills.local/**)')
     expect(p.allowed.some((x) => x.includes('node .agents/skills.local'))).toBe(false)
     expect(p.disallowed).toContain('Bash(node .agents/skills.local/*)')
+  })
+
+  it('입력 파일 자리에만 쓰고, 그 파일을 에이전트가 돌리지 못한다', () => {
+    const p = claudePermissions('/tmp/jv-data', 'import-resume')
+    expect(p.allowed).toContain('Edit(.cache/agent-input/**)')
+    expect(p.disallowed).toContain('Bash(node .cache/*)')
+    expect(CLAUDE_TOOL_GUIDE).toContain('.cache/agent-input/')
   })
 
   it('브라우저와 파일 읽기를 통째로 맡기지 않는다', () => {
@@ -133,6 +154,7 @@ describe('에이전트 권한', () => {
     const at = (flag: string) => cmd.args[cmd.args.indexOf(flag) + 1]
     expect(at('-C')).toBe('/tmp/jv-data')
     expect(at('--add-dir')).toBe(join(repo, '.agents', 'skills.local'))
+    expect(cmd.args).toContain(join(repo, '.cache', 'agent-input'))
     expect(cmd.args).not.toContain(repo)
   })
 

@@ -2,6 +2,7 @@
 // - 지문: 바뀔 수 있는 칸마다 짧은 해시. 지난번과 다른 칸을 한글 이름으로 알려 준다
 // - 마감 여부와 마감일: 사이트마다 자리가 정해져 있어 기계로 읽는다
 import { createHash } from 'node:crypto'
+import { fullAddress } from '../shared/commute.ts'
 
 // 비교하지 않는 칸: 주소, 번호, 성공 표시, 게시일(다시 올리면 바뀐다), 이미지 수
 const IGNORE = new Set(['ok', 'url', 'postingId', 'id', 'datePosted', 'bodyImages', 'companyUrl', 'badges', 'tags', 'headhunting'])
@@ -93,6 +94,18 @@ export function deadlineOf(detail: Record<string, unknown>): Deadline | null {
       const iso = toIsoDate(v)
       if (iso) return { date: iso, rolling: false }
     }
+  }
+  return null
+}
+
+// 상세 결과에 있는 근무지 주소. 사이트마다 맨 위나 posting 안에 있고, 채용 페이지는 location에 적는다. 구까지만 있으면 null
+export function addressOf(detail: Record<string, unknown>): string | null {
+  const flat = flatten(detail)
+  const region = [flat.locationText, flat['근무지역'], flat['지역']].find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? null
+  for (const k of ['address', 'location', '근무지주소', '근무지역']) {
+    const v = flat[k]
+    const full = typeof v === 'string' ? fullAddress(v, region) : null
+    if (full) return full
   }
   return null
 }

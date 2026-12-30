@@ -80,6 +80,11 @@
   .app-fit--mid { color: var(--text); }
   .app-fit--low { color: var(--text-3); }
   .app-fit--low .app-fit__bar > span { background: var(--text-3); }
+  /* 낡은 적합도: 이력이 바뀌기 전에 매긴 점수 */
+  .app-fit__stale { font: 500 11px/16px var(--font-sans); color: var(--warning-text); }
+  /* 적합도 다시 매기기용 체크 열 */
+  .app-check-cell { width: 32px; }
+  .app-check-cell input { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
 
   /* 공고 표의 새 행 */
   /* 방금 바뀐 줄의 강조. 8초(store.ts의 FRESH_MS)가 지나면 CSS가 스스로 푼다 */
@@ -268,11 +273,28 @@
   .app-col-title { width: 34%; }
   .app-co-cell { min-width: 200px; }
   /* 공고 칸 말고는 줄을 바꾸지 않는다. 짧은 값이 두 줄로 쪼개지면 줄 높이만 커진다 */
-  .app-jobtable td:not(:first-child) { white-space: nowrap; }
-  .app-jobtable .app-chips { flex-wrap: nowrap; }
-  .app-jobtable td:first-child { min-width: 220px; }
-  /* 화면이 좁으면 출처 칸을 먼저 접는다. 출처는 상세에서도 보인다 */
-  @media (max-width: 1280px) { .app-jobtable .app-src-cell { display: none; } }
+  .app-jobtable .app-row td:not(.app-title-cell) { white-space: nowrap; }
+  .app-jobtable .app-title-cell { min-width: 220px; overflow-wrap: anywhere; }
+  .app-jobtable .app-check-cell { padding-right: 0; }
+  .app-jobtable .app-co-cell { max-width: 240px; }
+  .app-jobtable .app-colink { max-width: 100%; }
+  .app-jobtable .app-colink__name { white-space: normal; overflow-wrap: anywhere; }
+  /* 가로로 밀지 않게, 표가 놓인 폭에 맞춰 상세에서도 볼 수 있는 칸부터 접는다: 출처, 분류 단추, 경력과 마감 */
+  .app-jobbox { container-type: inline-size; }
+  @container (max-width: 1160px) { .app-jobtable .app-src-cell { display: none; } }
+  @container (max-width: 920px) { .app-jobtable :is(.app-rowact-cell, th:last-child:not([colspan])) { display: none; } }
+  @container (max-width: 780px) { .app-jobtable .app-wide-only { display: none; } }
+  /* 휴대폰 폭: 한 공고를 제목, 회사, 적합도 순으로 쌓는다 */
+  @container (max-width: 620px) {
+    .app-jobtable, .app-jobtable :is(thead, tbody, tr, .app-dayrow th, .app-lowrow td) { display: block; }
+    .app-jobtable thead th:not(.app-check-cell) { display: none; }
+    .app-jobtable thead .app-check-cell { display: block; width: auto; }
+    .app-jobtable tr.app-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); border-bottom: 1px solid var(--border); }
+    .app-jobtable .app-row td { border-bottom: 0; }
+    .app-jobtable .app-row .app-check-cell { grid-row: 1 / 4; width: auto; }
+    .app-jobtable .app-row :is(.app-title-cell, .app-co-cell, .app-fit-cell) { grid-column: 2; min-width: 0; max-width: none; }
+    .app-jobtable .app-row :is(.app-co-cell, .app-fit-cell) { padding-top: 0; }
+  }
   .app-colink { display: inline-flex; flex-direction: column; gap: var(--space-4); margin: calc(-1 * var(--space-6)); padding: var(--space-6); border-radius: var(--radius-sm); color: inherit; text-decoration: none; }
   .app-colink:hover { background: var(--surface-hover); }
   .app-colink:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
@@ -497,11 +519,18 @@
   .app-applyask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
   .app-applyask__q { font: 500 14px/20px var(--font-sans); color: var(--text-2); }
   .app-lowrow td { background: var(--surface-sunken); }
+  .app-dayrow th { background: var(--surface-sunken); color: var(--text-2); text-align: left; }
+  .app-found--today { color: var(--accent-text); font-weight: 600; }
   .app-lowrow .ui-btn { color: var(--text-2); }
   .app-banner__line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-8) var(--space-12); }
   .app-banner__btns { display: inline-flex; gap: var(--space-8); }
   .app-skipask__list { display: flex; flex-wrap: wrap; gap: var(--space-8); }
-  .app-skipask__own { display: flex; gap: var(--space-8); }
+  .app-skipask__own { display: flex; gap: var(--space-8); margin-top: var(--space-8); }
+  .app-drawer .ui-drawer__body:focus { outline: none; }
+  .app-key { background: transparent; color: inherit; border-color: currentColor; text-align: center; opacity: 0.85; }
+  @media (hover: none) and (pointer: coarse) { .app-key { display: none; } }
+  .app-dnav { display: inline-flex; align-items: center; gap: var(--space-4); }
+  .app-dnav__pos { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .app-skipask__own .ui-input { flex: 1; min-width: 0; }
   .app-map-exit { padding: 1px 6px; border-radius: var(--radius-sm); background: #f6c344; color: #1d2228; font: 700 11px/14px var(--font-sans); white-space: nowrap; box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); }
   .app-commute__views { position: absolute; left: var(--space-8); top: var(--space-8); display: flex; padding: 2px; gap: 2px; border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-sm); }
@@ -555,4 +584,10 @@
   .app-diff__line--del { background: var(--danger-soft); color: var(--danger-text); }
   .app-diff__line--hunk { color: var(--info-text); }
   .app-diff__line--meta { color: var(--text-3); }
+
+  /* AI 모델 직접 호출 설정 */
+  .app-model { display: flex; flex-direction: column; gap: var(--space-16); }
+  .app-model__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12) var(--space-16); }
+  @media (max-width: 560px) { .app-model__grid { grid-template-columns: minmax(0, 1fr); } }
+  .app-model__key { max-width: 320px; }
 }

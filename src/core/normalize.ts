@@ -10,7 +10,7 @@ export function normalizeUrl(raw: string): string {
   } catch {
     return raw.trim()
   }
-  const host = u.hostname.toLowerCase().replace(/^www\./, '')
+  const host = u.host.toLowerCase().replace(/^www\./, '')
   const params = [...u.searchParams.entries()]
     .filter(([k]) => !TRACKING.test(k))
     .sort(([a], [b]) => a.localeCompare(b))

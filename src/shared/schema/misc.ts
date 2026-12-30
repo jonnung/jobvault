@@ -1,6 +1,7 @@
+import { tiers, presets } from '../presets.ts'
 // 회사 채용 사이트(watchlist.json), 조사 소스 설정, 실행 기록, 설정, 규격 판
 import { z } from 'zod'
-import { meta, nonEmpty, isoDateTime, webUrl, companyId, runId, skillName, SCHEMA_VERSION } from './common.ts'
+import { jobId, meta, nonEmpty, isoDateTime, webUrl, companyId, runId, skillName, SCHEMA_VERSION } from './common.ts'
 
 export const watchlist = z.strictObject({
   ...meta,
@@ -38,12 +39,24 @@ export const sources = z.strictObject({
 
 export const runStatus = ['running', 'done', 'failed', 'check-failed', 'stopped'] as const
 
+export const preset = z.enum(tiers)
+const tokens = z.int().nonnegative().optional()
 export const run = z.strictObject({
   ...meta,
   id: runId,
   mode: z.enum(['button', 'interactive']),
-  agent: z.enum(['claude-code', 'codex', 'other']),
-  task: z.enum(['find-jobs', 'update-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
+  agent: z.enum(['claude-code', 'codex', 'other', 'model']),
+  execution: z.strictObject({
+    model: nonEmpty,
+    provider: nonEmpty.optional(),
+    preset: preset.optional(),
+    effort: nonEmpty.optional(),
+    reportedModels: z.array(nonEmpty).optional(),
+    usage: z.strictObject({ input: tokens, cachedInput: tokens, output: tokens, reasoning: tokens, cacheWrite: tokens }).optional(),
+  }).optional(),
+  importJobId: jobId.optional(),
+  partial: z.literal(true).optional(), // 고른 공고만 다룬 실행. 공고 업데이트의 주기를 셀 때 뺀다
+  task: z.enum(['import-job', 'find-jobs', 'update-jobs', 'rescore-jobs', 'research-company', 'import-resume', 'commute', 'update-application', 'prep-application', 'other']),
   skills: z.array(skillName),
   status: z.enum(runStatus),
   startedAt: isoDateTime,
@@ -73,19 +86,42 @@ export const scheduleSettings = z.strictObject({
   time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM 형식이어야 합니다'),
 })
 
+// 공고 업데이트는 며칠마다 할지도 정한다
+export const updateScheduleSettings = scheduleSettings.extend({ everyDays: z.int().min(1).max(30).default(4) })
+
+// 모델 직접 호출 실행 방식(docs/model-mode.md §2)의 설정. 공급자 주소와 동시·토큰 한도의 기본값은 코드(src/server/model/config.ts)에 둔다
+export const modelProvider = z.enum(['openai-compatible', 'anthropic', 'openai'])
+
+export const modelSettings = z.strictObject({
+  provider: modelProvider,
+  baseUrl: z.string().url().nullable(), // openai-compatible은 필수. 나머지는 null이면 기본 주소
+  model: z.string().min(1), // 공급자의 모델 id 그대로
+  maxConcurrent: z.int().min(1).max(16).nullable(), // null이면 공급자 기본(로컬 2, API 4)
+  maxInflightTokens: z.int().min(1000).nullable(), // null이면 공급자 기본(로컬 48000, API 400000)
+  requestsPerMinute: z.int().min(1).nullable(), // null이면 제한 없음
+  timeoutSec: z.int().min(10).max(3600).nullable(), // null이면 300
+})
+
 export const settings = z.strictObject({
   ...meta,
-  defaultAgent: z.enum(['claude-code', 'codex']).nullable(),
+  defaultAgent: z.enum(['claude-code', 'codex', 'model']).nullable(),
   browser: z.enum(['ego-lite', 'agent-default']),
   mapSite: z.enum(['naver', 'kakao']),
   theme: z.enum(['system', 'light', 'dark']),
   search: searchSettings.default({ sort: 'latest', limitPerSite: 30, limitPerRun: 30 }),
   // 버튼 실행에서 Claude Code가 쓸 모델. 같은 공고 21건 비교(2026-12-06)에서 sonnet이 opus보다 시간과 비용이 절반이고 고른 공고는 같았다
-  claudeModel: z.enum(['sonnet', 'opus']).default('sonnet'),
+  claudeModel: z.enum([presets['claude-code'].fast.model, presets['claude-code'].precise.model]).default(presets['claude-code'].fast.model),
+  codexPreset: preset.default('fast'),
   // 서버가 켜져 있는 동안 매일 정한 시각에 새 공고 찾기를 한 번 시작한다
   schedule: scheduleSettings.default({ enabled: false, time: '09:00' }),
+  // 같은 방식으로 며칠마다 정한 시각에 공고 업데이트를 한 번 시작한다
+  updateSchedule: updateScheduleSettings.default({ enabled: false, time: '22:00', everyDays: 4 }),
+  // 공고 업데이트 한 번에 다시 읽을 출처 수(직접 누른 것과 자동 모두)
+  updateLimit: z.int().min(10).max(500).default(200),
   // 새 공고 찾기와 공고 업데이트가 끝나면 macOS 알림을 보낸다
   notify: z.boolean().default(true),
+  // 모델 직접 호출(AI 모델이 서버에서 단계를 직접 돌림). null이면 쓰지 않음
+  model: modelSettings.nullable().default(null),
 })
 
 export const vaultMarker = z.strictObject({

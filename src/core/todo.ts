@@ -10,6 +10,7 @@ import { loadJobs } from './ops.ts'
 import { listInbox, type InboxItem } from './inbox.ts'
 import { FIT_LOW } from '../shared/fit.ts'
 import { isOpen } from '../shared/jobState.ts'
+import { commuteAddress } from '../shared/commute.ts'
 import { currentPrefsKey } from './prefsKey.ts'
 import { listSkills } from './skills.ts'
 import { refreshTargets } from './refreshTargets.ts'
@@ -19,7 +20,7 @@ export type Task = 'find-jobs' | 'update-jobs'
 
 // 한 실행에서 하는 양. 실제 속도와 사용량을 보고 바꾼다
 // 공고 찾기의 공고 수 상한은 data/settings.json search.limitPerRun(기본 30)이 정한다
-export const LIMITS = { companiesPerSource: 15, commute: 30, reread: 20, refreshJobs: 80, fitForResearch: FIT_LOW }
+export const LIMITS = { companiesPerSource: 15, commute: 30, commuteBacklog: 10, reread: 20, refreshJobs: 80, fitForResearch: FIT_LOW, rescore: 40 }
 const DAY = 24 * 60 * 60 * 1000
 
 export type CompanyTodo = { id: string; name: string; skill: string; reason: 'missing' | 'stale' | 'retry' }
@@ -58,7 +59,7 @@ function entryOf(c: s.Company, skill: string): { at: string; status: s.ResearchE
   return src ? { at: `${src}T00:00:00+09:00`, status: 'ok', failures: 0 } : null
 }
 
-function needResearch(c: s.Company, skill: string, hot: boolean, now: number): CompanyTodo['reason'] | null {
+export function needResearch(c: s.Company, skill: string, hot: boolean, now: number): CompanyTodo['reason'] | null {
   const e = entryOf(c, skill)
   if (!e) return 'missing'
   const age = now - Date.parse(e.at)
@@ -108,12 +109,17 @@ export function computeTodo(root: string, repoRoot: string, task: Task, opts: { 
   const byId = new Map(companies.map((c) => [c.id, c]))
   let pool: { c: s.Company; hot: boolean; rank: number }[]
   let commutePool: s.Company[]
+  let commuteLater: s.Company[] = []
   if (task === 'find-jobs') {
     // 이번 실행에서 새로 더한 공고의 회사. 회사 조사는 적합도가 「따져 볼 만함」(FIT_LOW) 이상인 공고의 회사만, 출퇴근은 모두
     const fresh = jobs.filter((j) => opts.runId && j.runId === opts.runId).sort((a, b) => (b.fit?.score ?? -1) - (a.fit?.score ?? -1))
     const ids = [...new Set(fresh.filter((j) => (j.fit?.score ?? 0) >= LIMITS.fitForResearch).map((j) => j.companyId))]
     pool = ids.map((id, i) => ({ c: byId.get(id)!, hot: true, rank: i })).filter((x) => x.c)
     commutePool = [...new Set(fresh.map((j) => j.companyId))].map((id) => byId.get(id)).filter((c): c is s.Company => Boolean(c))
+    // 전에 재지 못한 회사도 조금씩 다시 잰다. 관심, 보류, 적합도 높은 순
+    const rank = { interested: 0, later: 1, new: 2, skipped: 3 } as const
+    const older = jobs.filter((j) => j.triage !== 'skipped' && isOpen(j)).sort((a, b) => rank[a.triage] - rank[b.triage] || (b.fit?.score ?? -1) - (a.fit?.score ?? -1))
+    commuteLater = [...new Set(older.map((j) => j.companyId))].map((id) => byId.get(id)).filter((c): c is s.Company => Boolean(c))
   } else {
     const scoped = opts.ids?.length ? new Set(opts.ids) : null
     const live = jobs.filter((j) => (scoped ? scoped.has(j.id) : j.triage !== 'skipped' && isOpen(j)))
@@ -131,11 +137,16 @@ export function computeTodo(root: string, repoRoot: string, task: Task, opts: { 
     companiesLeft[skill] = need.length - take.length
   }
 
-  // 출퇴근: 출발지가 있고, 주소는 있는데 시간이 없는 회사
+  // 출퇴근: 출발지가 있고, 주소는 있는데 시간이 없는 회사. 회사 주소가 비었으면 공고의 근무지를 쓴다
   const prefs = readOpt<z.infer<typeof s.preferences>>(root, 'profile/preferences.json', s.preferences)
-  const commute = prefs?.commute.from
-    ? commutePool.filter((c) => c.address.text && (!c.commute || c.commute.from !== prefs.commute.from)).slice(0, LIMITS.commute).map((c) => ({ id: c.id, name: c.name, address: c.address.text! }))
-    : []
+  const toMeasure = (list: s.Company[]) => list.flatMap((c) => {
+    if (!prefs?.commute.from || c.commute?.from === prefs.commute.from) return []
+    const address = commuteAddress(c.address.text, jobs.filter((j) => j.companyId === c.id).map((j) => j.location.text))
+    return address ? [{ id: c.id, name: c.name, address }] : []
+  })
+  const commuteNow = toMeasure(commutePool)
+  const nowIds = new Set(commuteNow.map((c) => c.id))
+  const commute = [...commuteNow, ...toMeasure(commuteLater).filter((c) => !nowIds.has(c.id)).slice(0, LIMITS.commuteBacklog)].slice(0, LIMITS.commute)
 
   // 출퇴근은 에이전트가 아니라 기계 단계(scripts/commute.ts)가 잰다
   const heal = opts.runId ? healTargets(repoRoot, { runId: opts.runId }).map((t) => ({ skill: t.skill, script: t.script, count: t.count, kinds: t.kinds, input: t.sample.input, message: t.sample.message })) : []

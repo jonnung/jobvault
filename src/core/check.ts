@@ -148,6 +148,13 @@ function crossChecks(root: string, loaded: Loaded[]): Issue[] {
     }
   }
 
+  // 기본 이력서는 하나다
+  const sources = byKind('resume').filter((r) => (r.data as z.infer<typeof s.resume>).isSource === true)
+  const [first, second] = sources
+  if (first && second) {
+    out.push({ level: 'error', file: second.file, path: 'isSource', message: '기본 이력서가 둘 이상입니다', hint: `${first.file}과(와) ${second.file} 중 하나만 기본으로 남기세요` })
+  }
+
   // 공고
   const urlOwner = new Map<string, string>()
   for (const { file, d } of jobs) {

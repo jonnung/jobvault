@@ -1,5 +1,7 @@
+import { registeredJobs } from '../../core/notify.ts'
+import { presets, savedTier, tiers, tierLabels, type Tier } from '../../shared/presets.ts'
 // 에이전트 실행: 고르기 창(로그인 확인 포함)과 진행 표시
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useId, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { X, CaretUp, MagnifyingGlass, Pause, Info, CheckCircle, WarningCircle, ArrowSquareOut, ArrowClockwise, LockSimple, ChatText, Wrench } from '@phosphor-icons/react'
 import type { Run, VaultState } from '../lib/types.ts'
 import { api, type AgentInfo, type BrowserInfo, type LogLine, type Todo } from '../lib/api.ts'
@@ -7,12 +9,16 @@ import { Badge } from './ui.tsx'
 import { runStatusLabel, runStatusTone } from '../lib/labels.ts'
 import { useSave, SaveStatus } from './forms.tsx'
 
-export type RunTask = 'find-jobs' | 'update-jobs' | 'import-resume' | 'update-application' | 'prep-application'
+export type RunTask = 'find-jobs' | 'update-jobs' | 'rescore-jobs' | 'import-resume' | 'update-application' | 'prep-application'
 type Request = { task: RunTask; target?: string | null; ids?: string[]; note?: string | null }
 
-const TASK_TITLE: Record<RunTask, string> = {
+const TASK_TITLE: Record<RunTask | 'import-job' | 'research-company' | 'commute', string> = {
+  'research-company': '회사 조사',
+  commute: '출퇴근',
   'find-jobs': '새 공고 찾기',
   'update-jobs': '공고 업데이트',
+  'import-job': 'URL 공고 평가·회사 조사',
+  'rescore-jobs': '적합도 다시 매기기',
   'import-resume': '이력서 읽기',
   'update-application': '지원 기록 채우기',
   'prep-application': '지원 준비',
@@ -33,7 +39,8 @@ export function RunProvider({ state, children }: { state: VaultState | null; chi
 
 function RunDialog({ req, state, onClose }: { req: Request; state: VaultState; onClose: () => void }) {
   const [agents, setAgents] = useState<AgentInfo[] | null>(null)
-  const [agent, setAgent] = useState<string>(state.singles.settings?.defaultAgent ?? 'claude-code')
+  const [choices, setChoices] = useState(() => ({ codex: savedTier('codex', state.singles.settings), 'claude-code': savedTier('claude-code', state.singles.settings) }))
+  const [agent, setAgent] = useState<AgentInfo['id']>(state.singles.settings?.defaultAgent ?? 'claude-code')
   const [login, setLogin] = useState<{ name: string; label: string; status: string }[] | null>(null)
   const [skip, setSkip] = useState<string[]>([])
   const [checking, setChecking] = useState(false)
@@ -43,18 +50,14 @@ function RunDialog({ req, state, onClose }: { req: Request; state: VaultState; o
   useEffect(() => {
     if (req.task === 'find-jobs' || req.task === 'update-jobs') void api.todo(req.task, req.ids).then(setTodo).catch(() => setTodo(null))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const needsBrowser = req.task !== 'import-resume' && req.task !== 'update-application' && req.task !== 'prep-application'
+  const needsBrowser = req.task !== 'rescore-jobs' && req.task !== 'import-resume' && req.task !== 'update-application' && req.task !== 'prep-application'
   const browser = useBrowser()
   const noBrowser = needsBrowser && browser.info !== null && !browser.info.installed
   const sourceOn = Object.entries(state.singles.sources?.skills ?? {}).some(([k, v]) => v.enabled && k.startsWith('source-'))
   const noSource = req.task === 'find-jobs' && !sourceOn
 
   useEffect(() => {
-    void api.agents().then((a) => {
-      setAgents(a)
-      const ready = a.filter((x) => x.ready)
-      if (ready.length > 0 && !ready.some((x) => x.id === agent)) setAgent(ready[0]!.id)
-    })
+    void api.agents().then(setAgents).catch((e) => save.run(() => Promise.reject(e)))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const recheck = async () => {
@@ -113,7 +116,9 @@ function RunDialog({ req, state, onClose }: { req: Request; state: VaultState; o
           ) : null}
 
           {noBrowser ? <BrowserCheck info={browser.info} onRecheck={browser.recheck} /> : null}
-          <AgentPicker agents={agents} agent={agent} onPick={setAgent} onRecheck={() => void api.agents(true).then(setAgents)} />
+          <AgentPicker agents={agents} agent={agent} onPick={setAgent} onRecheck={() => void api.agents(true).then(setAgents)} onSettings={onClose} />
+          {agent !== 'model' && <PresetPicker agent={agent} value={choices[agent]} onPick={(tier) => setChoices({ ...choices, [agent]: tier })} />}
+          <span className="app-saved">선택은 이번 실행에만 적용됩니다.</span>
 
           <div className="ui-alert" role="note">
             <Info size={20} aria-hidden />
@@ -124,7 +129,7 @@ function RunDialog({ req, state, onClose }: { req: Request; state: VaultState; o
           <span style={{ marginRight: 'auto' }}><SaveStatus state={save.state} /></span>
           <button type="button" className="ui-btn ui-btn--secondary" onClick={onClose}>취소</button>
           <button type="button" className="ui-btn ui-btn--primary" disabled={!agents?.some((a) => a.ready && a.id === agent) || checking || blocked.length > 0 || noBrowser || noSource}
-            onClick={() => void save.run(async () => { await api.startRun({ agent, task: req.task, target: req.target ?? null, note: req.note ?? null, ids: req.ids, skipLogin: skip }); onClose() }, '시작했습니다')}>
+            onClick={() => void save.run(async () => { await api.startRun({ agent, preset: agent === 'model' ? undefined : choices[agent], task: req.task, target: req.target ?? null, note: req.note ?? null, ids: req.ids, skipLogin: skip }); onClose() }, '시작했습니다')}>
             {blocked.length > 0 ? '로그인이 필요합니다' : '시작'}
           </button>
         </div>
@@ -156,7 +161,7 @@ export function RunDock({ state }: { state: VaultState }) {
   const running = latest.status === 'running'
   const total = latest.steps.length
   const done = latest.steps.filter((s) => s.status === 'done' || s.status === 'failed' || s.status === 'skipped').length
-  const added = latest.steps.reduce((n, s) => n + s.added, 0)
+  const added = registeredJobs(latest.steps)
   const now = latest.steps.findLast((s) => s.status === 'running') ?? latest.steps.at(-1)
   const nowText = now ? [stepName(now), now.note].filter(Boolean).join(': ') : '준비하고 있습니다'
   const title = TASK_TITLE[latest.task as RunTask] ?? latest.task
@@ -165,6 +170,7 @@ export function RunDock({ state }: { state: VaultState }) {
       {total > 0 ? <div className="app-dock__progress" role="progressbar" aria-label="끝난 단계" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} style={{ ['--_v' as string]: done / total }} /> : null}
       {open ? (
         <div className="app-dock__detail" id="run-detail">
+          <ExecutionInfo run={latest} />
           <StepRows run={latest} />
           <RunLog runId={latest.id} running={running} />
           {latest.errors.length > 0 ? <ul className="app-issues">{latest.errors.slice(0, 5).map((e, i) => <li key={i}>{e}</li>)}</ul> : null}
@@ -198,7 +204,7 @@ function StepRows({ run }: { run: Run }) {
         <li className="app-steps__row" key={`${s.phase ?? ''}-${s.skill}-${i}`}>
           <span className="app-steps__name">{stepName(s)}</span>
           <span><Badge tone={tone[s.status]}>{label[s.status]}</Badge></span>
-          <span className="app-steps__note">{s.note || (s.added || s.updated ? `더함 ${s.added}, 고침 ${s.updated}` : '')}</span>
+          <span className="app-steps__note">{s.note || (s.phase === 'collect' ? `수집 ${s.added}건` : s.added || s.updated ? `더함 ${s.added}, 고침 ${s.updated}` : '')}</span>
         </li>
       ))}
     </ol>
@@ -216,26 +222,35 @@ const AUTH_BADGE = {
 // 설치 안내 문서. 설치 명령과 로그인 방법은 서버가 note에 적어 준다
 const INSTALL_DOC: Record<string, string> = { 'claude-code': 'https://docs.claude.com/claude-code', codex: 'https://github.com/openai/codex' }
 
-// 이 컴퓨터의 에이전트 고르기. 설치돼 있고 구독 계정으로 로그인된 것만 고를 수 있다
-export function AgentPicker({ agents, agent, onPick, onRecheck, legend = '어떤 에이전트로 할까요?' }: { agents: AgentInfo[] | null; agent: string; onPick: (id: string) => void; onRecheck: () => void; legend?: string }) {
+// 이 컴퓨터의 에이전트 고르기. 하네스는 설치돼 있고 로그인된 것만, 모델 직접 호출은 설정이 된 것만 고를 수 있다
+export function AgentPicker({ agents, agent, onPick, onRecheck, onSettings, legend = '어떤 에이전트로 할까요?' }: { agents: AgentInfo[] | null; agent: string; onSettings?: () => void; onPick: (id: AgentInfo['id']) => void; onRecheck: () => void; legend?: string }) {
+  const name = useId()
+  const openSettings = () => {
+    onSettings?.()
+    window.location.hash = '#/sources'
+    requestAnimationFrame(() => document.getElementById('model-settings')?.scrollIntoView())
+  }
   return (
     <fieldset className="ui-selectable-card-group">
       <legend>{legend}</legend>
       {agents === null ? <div className="ui-skeleton" style={{ height: 64 }} /> : agents.map((a) => {
-        const [tone, text] = a.installed ? AUTH_BADGE[a.auth] : (['neutral', '찾지 못함'] as const)
+        const badge = a.id === 'model'
+          ? (a.ready ? (['success', '준비됨'] as const) : (['warning', '설정 필요'] as const))
+          : a.installed ? AUTH_BADGE[a.auth] : (['neutral', '찾지 못함'] as const)
+        const [tone, text] = badge
         return (
           <label className="ui-selectable-card" key={a.id}>
-            <input className="ui-selectable-card__input" type="radio" name="run-agent" value={a.id} checked={agent === a.id} disabled={!a.ready} onChange={() => onPick(a.id)} />
+            <input className="ui-selectable-card__input" type="radio" name={name} value={a.id} checked={agent === a.id} disabled={!a.ready} onChange={() => onPick(a.id)} />
             <span className="ui-selectable-card__body">
               <span className="ui-selectable-card__head">{a.label} <Badge tone={tone}>{text}</Badge></span>
-              <span className="ui-selectable-card__desc">{[a.version ? `버전 ${a.version}` : null, a.ready ? null : a.note].filter(Boolean).join('. ')}{!a.installed && INSTALL_DOC[a.id] ? <> <a className="app-link-text" href={INSTALL_DOC[a.id]} target="_blank" rel="noreferrer noopener">설치 안내</a></> : null}</span>
+              <span className="ui-selectable-card__desc">{a.id === 'model' ? [!a.ready && a.plan, !a.ready && a.version, a.note].filter(Boolean).join(' · ') : [a.version ? `버전 ${a.version}` : null, a.ready ? null : a.note].filter(Boolean).join('. ')}{!a.installed && INSTALL_DOC[a.id] ? <> <a className="app-link-text" href={INSTALL_DOC[a.id]} target="_blank" rel="noreferrer noopener">설치 안내</a></> : null}{a.id === 'model' ? <> <a className="app-link-text" href="#/sources" onClick={openSettings}>설정 열기</a></> : null}</span>
             </span>
             <span className="ui-selectable-card__mark" aria-hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg></span>
           </label>
         )
       })}
       {agents && agents.some((a) => !a.ready) ? (
-        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} onClick={onRecheck}><ArrowClockwise size={14} aria-hidden />{agents.some((a) => a.installed) ? '로그인했습니다, 다시 확인' : '설치했습니다, 다시 확인'}</button>
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} onClick={onRecheck}><ArrowClockwise size={14} aria-hidden />{agents.filter((a) => a.id !== 'model').some((a) => a.installed) ? '로그인했습니다, 다시 확인' : '설치했습니다, 다시 확인'}</button>
       ) : null}
     </fieldset>
   )
@@ -361,6 +376,18 @@ function RunPreview({ req, state, todo }: { req: Request; state: VaultState; tod
       </div>
     )
   }
+  if (req.task === 'rescore-jobs') {
+    return (
+      <div className="app-preview">
+        {req.ids?.length
+          ? <p>고른 공고 {req.ids.length}건의 적합도를 지금 이력으로 다시 매깁니다.</p>
+          : <>
+            <p>적합도가 낡은 공고를 지금 이력으로 다시 매깁니다.</p>
+            <p className="app-muted">40건씩 나누어 마지막 공고까지 자동으로 진행합니다.</p>
+          </>}
+      </div>
+    )
+  }
   if (req.task === 'update-application' && req.note) {
     return (
       <div className="app-preview">
@@ -378,4 +405,66 @@ function RunPreview({ req, state, todo }: { req: Request; state: VaultState; tod
     )
   }
   return null
+}
+
+export function PresetPicker({ agent, value, onPick }: { agent: keyof typeof presets; value: Tier; onPick: (tier: Tier) => void }) {
+  const name = useId()
+  return (
+    <fieldset className="ui-selectable-card-group">
+      <legend>판단에 쓰는 모델</legend>
+      {tiers.map((tier) => {
+        const item = presets[agent][tier]
+        return (
+          <label className="ui-selectable-card" key={tier}>
+            <input type="radio" className="ui-selectable-card__input" name={name} value={tier} checked={value === tier} onChange={() => onPick(tier)} />
+            <span className="ui-selectable-card__body">
+              <span className="ui-selectable-card__head">{tierLabels[tier]} · {item.label}</span>
+              <span className="ui-selectable-card__desc">
+                {'effort' in item && `추론 ${item.effort} · Standard · `}
+                {tier === 'precise' ? '복잡한 분석과 정밀한 판단' : agent === 'codex' ? '일상적인 조사와 사용량 절약' : '일상적인 공고 조사와 대량 처리'}
+              </span>
+            </span>
+          </label>
+        )
+      })}
+    </fieldset>
+  )
+}
+
+const agentNames = { codex: 'Codex CLI', 'claude-code': 'Claude Code', model: 'AI 모델 직접 호출', other: '기타' }
+function executionTitle(run: Run) {
+  const e = run.execution
+  return [agentNames[run.agent], e?.provider, e?.preset && tierLabels[e.preset], e?.model, e?.effort].filter(Boolean).join(' / ')
+}
+
+function ExecutionInfo({ run }: { run: Run }) {
+  const e = run.execution
+  const labels = { input: '입력', cachedInput: '캐시 입력', cacheWrite: '캐시 쓰기', output: '출력', reasoning: '추론' }
+  return (
+    <div style={{ overflowWrap: 'anywhere' }}>
+      <div>{executionTitle(run)}</div>
+      {e?.reportedModels?.length ? <div>CLI 보고 모델 · {e.reportedModels.join(', ')}</div> : null}
+      {e?.usage && <div>토큰 · {Object.entries(e.usage).map(([k, n]) => `${labels[k as keyof typeof labels]} ${n.toLocaleString()}`).join(' · ')}</div>}
+    </div>
+  )
+}
+
+export function RunHistory({ state }: { state: VaultState }) {
+  const [limit, setLimit] = useState(10)
+  const runs = Object.values(state.runs).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  if (!runs.length) return <span className="app-saved">아직 실행 기록이 없습니다.</span>
+  return <>
+    {runs.slice(0, limit).map((r) => (
+      <details key={r.id} style={{ paddingBlock: 10, borderBottom: '1px solid var(--border)' }}>
+        <summary style={{ cursor: 'pointer', overflowWrap: 'anywhere' }}>
+          {new Date(r.startedAt).toLocaleString()} · {TASK_TITLE[r.task as RunTask] ?? r.task} · {executionTitle(r)} <Badge tone={runStatusTone[r.status]}>{runStatusLabel[r.status]}</Badge>
+        </summary>
+        <p>{r.id} · 시작 {new Date(r.startedAt).toLocaleString()} {r.finishedAt && `· 종료 ${new Date(r.finishedAt).toLocaleString()}`}</p>
+        <ExecutionInfo run={r} />
+        <StepRows run={r} />
+        {r.errors.map((error, i) => <p key={i}>{error}</p>)}
+      </details>
+    ))}
+    {runs.length > limit && <button className="ui-btn ui-btn--secondary" onClick={() => setLimit(limit + 10)}>더 보기</button>}
+  </>
 }

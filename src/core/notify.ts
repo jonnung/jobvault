@@ -6,10 +6,19 @@ export const GOOD_FIT_SCORE = 75
 export type RunSummary = { added: number; good: number; updated: number }
 export type NotifyJob = { runId: string | null; fit: { score: number } | null }
 
-export function summarizeRun(jobs: NotifyJob[], runId: string, steps: { added: number; updated: number }[]): RunSummary {
+type CountStep = { phase?: string | null; added: number; updated: number }
+
+// collect는 대기열에 넣은 수다. judge가 없던 구형 기록만 단계 없는 수를 쓴다.
+export function registeredJobs(steps: CountStep[]): number {
+  const judged = steps.filter(s => s.phase === 'judge')
+  const registrations = judged.length ? judged : steps.filter(s => s.phase == null)
+  return registrations.reduce((n, s) => n + s.added, 0)
+}
+
+export function summarizeRun(jobs: NotifyJob[], runId: string, steps: CountStep[]): RunSummary {
   const mine = jobs.filter((j) => j.runId === runId)
   return {
-    added: Math.max(mine.length, steps.reduce((n, x) => n + x.added, 0)),
+    added: Math.max(mine.length, registeredJobs(steps)),
     good: mine.filter((j) => (j.fit?.score ?? -1) >= GOOD_FIT_SCORE).length,
     updated: steps.reduce((n, x) => n + x.updated, 0),
   }
@@ -17,6 +26,7 @@ export function summarizeRun(jobs: NotifyJob[], runId: string, steps: { added: n
 
 // status: done = 끝남, failed = 끝나지 못함, check-failed = 끝났지만 이번 실행이 남긴 기록에 고칠 것이 있음(실행 전부터 있던 오류는 세지 않는다)
 export function notificationText(task: string, status: 'done' | 'failed' | 'check-failed', sum: RunSummary, newIssues = 0): string | null {
+  if (task === 'import-job') return status === 'done' ? 'URL 공고 후속 작업을 마쳤습니다' : '공고는 저장됐습니다. 상세에서 미완료 작업을 다시 시도하세요.'
   if (task !== 'find-jobs' && task !== 'update-jobs') return null
   const fix = status === 'check-failed' ? `. 이번 실행이 남긴 기록에 고칠 것 ${newIssues}건` : ''
   if (task === 'find-jobs') {

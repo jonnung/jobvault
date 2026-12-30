@@ -2,8 +2,10 @@
 //   jobvault                  켜고 화면을 연다(이미 켜져 있으면 창만 연다)
 //   jobvault --demo           가상 데이터(examples/data의 사본)로 연다
 //   jobvault --no-open        브라우저를 열지 않는다
+//   jobvault start            창을 열지 않고 뒤에서 켠다
+//   jobvault restart          껐다가 뒤에서 다시 켠다
 //   jobvault stop             끈다
-//   jobvault status           켜져 있는지, 주소, 데이터 폴더, 판
+//   jobvault status           켜져 있는지, 주소, 데이터 폴더, 판(--json: 프로그램이 읽는 꼴)
 //   jobvault update           새 판을 받고 준비한다. 켜져 있었으면 다시 켠다
 //   jobvault autostart on|off 로그인할 때 뒤에서 켜 두기(macOS)
 import { spawn, spawnSync } from 'node:child_process'
@@ -21,7 +23,7 @@ const ROOT = process.cwd()
 process.env.JOBVAULT_LAUNCHED = '1' // 화면의 「새 판 받기」는 이 실행기로 켠 서버에서만 된다
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { demo: { type: 'boolean' }, 'no-open': { type: 'boolean' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+  options: { demo: { type: 'boolean' }, 'no-open': { type: 'boolean' }, port: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 })
 const port = Number(values.port ?? process.env.JOBVAULT_PORT ?? 4777)
 const url = `http://127.0.0.1:${port}`
@@ -30,6 +32,8 @@ const [cmd, arg] = positionals
 const HELP = `쓰는 법
   jobvault                  켜고 화면을 엽니다. 이미 켜져 있으면 창만 엽니다
   jobvault --demo           가상 데이터로 둘러봅니다
+  jobvault start            창을 열지 않고 뒤에서 켭니다
+  jobvault restart          껐다가 뒤에서 다시 켭니다
   jobvault stop             끕니다
   jobvault status           켜져 있는지와 주소를 봅니다
   jobvault update           새 판을 받습니다. 켜져 있었으면 다시 켭니다
@@ -59,11 +63,29 @@ async function waitUp(ms: number): Promise<boolean> {
 
 // 터미널 없이 뒤에서 켠다. 로그인 자동 켜기가 등록돼 있으면 그쪽으로 켠다
 async function startInBackground(): Promise<boolean> {
-  if (autostart.isOn()) return autostart.kick() && waitUp(15_000)
+  // launchd는 켠 지 30초(ThrottleInterval)가 안 된 것을 다시 켤 때 그만큼 미룬다
+  if (autostart.isOn()) return autostart.kick() && waitUp(45_000)
   mkdirSync(join(ROOT, '.cache'), { recursive: true })
   const log = openSync(join(ROOT, '.cache', 'server.log'), 'a')
   spawn(process.execPath, [join(ROOT, 'scripts', 'launch.ts'), '--no-open', '--port', String(port)], { cwd: ROOT, detached: true, stdio: ['ignore', log, log] }).unref()
   return waitUp(15_000)
+}
+
+async function cmdStart() {
+  const state = await running(url, ROOT)
+  if (state === 'jobvault') return say(`이미 켜져 있습니다: ${url}`)
+  if (state === 'other') die(`${port}번 포트를 다른 프로그램이나 다른 데이터 폴더의 jobvault가 쓰고 있습니다.`)
+  prepare(ROOT)
+  if (!(await startInBackground())) die(`켜지 못했습니다. 기록을 봐 주세요: ${autostart.isOn() ? autostart.logPath() : join(ROOT, '.cache', 'server.log')}`)
+  say(`켰습니다: ${url}`)
+}
+
+async function cmdRestart() {
+  if ((await running(url, ROOT)) === 'jobvault') {
+    prepare(ROOT) // 준비가 실패하면 켜져 있던 것을 끄지 않는다
+    if (!(await stop(url))) die('끄지 못했습니다. 켜 둔 터미널 창에서 Ctrl+C 를 눌러 주세요.')
+  }
+  await cmdStart()
 }
 
 async function cmdStop() {
@@ -75,6 +97,10 @@ async function cmdStop() {
 
 async function cmdStatus() {
   const h = await health(url)
+  if (values.json) {
+    const up = h?.app === 'jobvault'
+    return console.log(JSON.stringify({ running: up, url, pid: up ? h.pid ?? null : null, version: readVersion(ROOT), autostart: { supported: autostart.supported(), on: autostart.isOn() } }))
+  }
   const rev = git(['log', '-1', '--format=%h %cs']).stdout.trim()
   say(h?.app === 'jobvault' ? `켜져 있습니다: ${url}` : '꺼져 있습니다.')
   if (h?.app === 'jobvault') say(`데이터: ${h.root}`)
@@ -166,6 +192,8 @@ async function cmdOpen() {
 
 if (values.help || cmd === 'help') console.log(HELP)
 else if (!cmd || cmd === 'open') await cmdOpen()
+else if (cmd === 'start') await cmdStart()
+else if (cmd === 'restart') await cmdRestart()
 else if (cmd === 'stop') await cmdStop()
 else if (cmd === 'status') await cmdStatus()
 else if (cmd === 'update') await cmdUpdate()

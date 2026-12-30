@@ -1,6 +1,6 @@
 // data/를 읽어 메모리에 들고 있다가, 파일이 바뀌면 그 파일만 다시 읽어 알린다.
 // 규격에 안 맞는 파일은 화면에 올리지 않고 마지막으로 맞았던 내용을 유지한다.
-import { existsSync, readFileSync, watch, mkdirSync, writeFileSync, readdirSync, rmSync, type FSWatcher } from 'node:fs'
+import { statSync, existsSync, readFileSync, watch, mkdirSync, writeFileSync, readdirSync, rmSync, type FSWatcher } from 'node:fs'
 import { join, sep } from 'node:path'
 import type { z } from 'zod'
 import { collections, singles, resumeFile } from '../shared/layout.ts'
@@ -39,6 +39,7 @@ export class Vault {
   readonly root: string
   private docs = new Map<string, Map<string, unknown>>()
   private issues: Issue[] = []
+  private polling: NodeJS.Timeout | null = null
   private watcher: FSWatcher | null = null
   private listeners = new Set<(e: VaultEvent) => void>()
   private pending = new Map<string, NodeJS.Timeout>()
@@ -123,8 +124,8 @@ export class Vault {
   }
 
   startWatching(): void {
-    if (this.watcher || !existsSync(this.root)) return
-    this.watcher = watch(this.root, { recursive: true }, (_event, filename) => {
+    if (this.watcher || this.polling || !existsSync(this.root)) return
+    const changed = (filename: string | null) => {
       if (!filename) return
       const rel = filename.split(sep).join('/')
       if (rel.startsWith('.lock') || rel.startsWith('.history') || rel.endsWith('.tmp')) return
@@ -135,10 +136,40 @@ export class Vault {
         this.pending.delete(rel)
         this.onFileChanged(rel)
       }, 80))
-    })
+    }
+    // macOS의 파일 감시 한도에 걸려도 등록 직후 화면이 갱신되어야 한다.
+    const fallback = (error: NodeJS.ErrnoException) => {
+      if (!['EMFILE', 'ENFILE', 'ENOSPC'].includes(error.code ?? '')) throw error
+      this.watcher?.close()
+      this.watcher = null
+      if (this.polling) return
+      console.warn('파일 감시 한도에 도달해 2초마다 변경을 확인합니다.', error.code)
+      let previous = new Map<string, string>()
+      const poll = () => {
+        const next = new Map<string, string>()
+        try {
+          for (const rel of walk(this.root)) {
+            if (rel.endsWith('/') || rel.endsWith('.tmp') || NO_CHECK.some(re => re.test(rel))) continue
+            const stat = statSync(join(this.root, rel))
+            next.set(rel, `${stat.ino}/${stat.mtimeMs}/${stat.size}`)
+          }
+        } catch { return } // 파일 이동 중이면 다음 주기에 확인
+        for (const [rel, stamp] of next) if (previous.get(rel) !== stamp) changed(rel)
+        for (const rel of previous.keys()) if (!next.has(rel)) changed(rel)
+        previous = next
+      }
+      poll()
+      this.polling = setInterval(poll, 2000).unref()
+    }
+    try {
+      this.watcher = watch(this.root, { recursive: true }, (_event, filename) => changed(filename))
+      this.watcher.on('error', fallback)
+    } catch (error) { fallback(error as NodeJS.ErrnoException) }
   }
 
   stop(): void {
+    if (this.polling) clearInterval(this.polling)
+    this.polling = null
     this.watcher?.close()
     this.watcher = null
   }

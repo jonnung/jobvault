@@ -26,7 +26,8 @@
           "type": "string",
           "enum": [
             "claude-code",
-            "codex"
+            "codex",
+            "model"
           ]
         },
         {
@@ -97,6 +98,14 @@
         "opus"
       ]
     },
+    "codexPreset": {
+      "default": "fast",
+      "type": "string",
+      "enum": [
+        "fast",
+        "precise"
+      ]
+    },
     "schedule": {
       "default": {
         "enabled": false,
@@ -118,9 +127,137 @@
       ],
       "additionalProperties": false
     },
+    "updateSchedule": {
+      "default": {
+        "enabled": false,
+        "time": "22:00",
+        "everyDays": 4
+      },
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "everyDays": {
+          "default": 4,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": [
+        "enabled",
+        "time"
+      ],
+      "additionalProperties": false
+    },
+    "updateLimit": {
+      "default": 200,
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 500
+    },
     "notify": {
       "default": true,
       "type": "boolean"
+    },
+    "model": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "openai-compatible",
+                "anthropic",
+                "openai"
+              ]
+            },
+            "baseUrl": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uri"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxConcurrent": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxInflightTokens": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestsPerMinute": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timeoutSec": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 3600
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "provider",
+            "baseUrl",
+            "model",
+            "maxConcurrent",
+            "maxInflightTokens",
+            "requestsPerMinute",
+            "timeoutSec"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

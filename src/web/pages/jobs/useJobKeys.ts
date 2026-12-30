@@ -1,12 +1,10 @@
-// 공고 목록의 키보드: j/k(선택이 없으면 위아래 화살표도)로 선택 이동, i 관심, l 보류, x 제외, u 분류 풀기
+// 공고 목록의 키보드: 상세가 열려 있으면 좌우 화살표(위아래는 본문을 내리는 데 쓴다), 닫혀 있으면 위아래 화살표로 선택 이동. j/k는 늘 된다. i 관심, l 보류, x 제외, u 분류 풀기
 import { useEffect, useRef } from 'react'
 import type { Job } from '../../lib/types.ts'
 import type { PickFn } from '../../components/JobTriage.tsx'
-import { href } from '../../lib/router.ts'
-import { stepId } from '../../lib/triage.ts'
 
 type Input = {
-  shown: readonly Job[]
+  go: (delta: 1 | -1) => void
   selectedId: string | null
   jobs: Record<string, Job>
   pick: PickFn
@@ -26,11 +24,10 @@ export function useJobKeys(input: Input): void {
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return
       if (document.querySelector('.ui-dialog')) return
       const sel = L.selectedId ? L.jobs[L.selectedId] : undefined
-      const step = e.key === 'j' || (!sel && e.key === 'ArrowDown') ? 1 : e.key === 'k' || (!sel && e.key === 'ArrowUp') ? -1 : null
+      const step = e.key === 'j' || e.key === (sel ? 'ArrowRight' : 'ArrowDown') ? 1 : e.key === 'k' || e.key === (sel ? 'ArrowLeft' : 'ArrowUp') ? -1 : null
       if (step) {
         e.preventDefault()
-        const to = stepId(L.shown.map((j) => j.id), L.selectedId, step)
-        if (to && to !== L.selectedId) window.location.hash = href('jobs', to)
+        L.go(step)
         return
       }
       if (!sel) return

@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 export const LABEL = 'local.jobvault'
 
@@ -15,6 +15,24 @@ export function logPath(home = homedir()): string {
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// 버전이 박힌 설치 경로(mise/installs/node/24.22.1, Cellar/node/26.15.0)를 적어 두면 버전을 올리고 옛 판을 지운 날부터 켜지지 않는다.
+// 그래서 버전이 바뀌어도 그대로인 실행 자리(mise shim, Homebrew의 bin)로 바꿔 적는다. 그 자리가 없으면 원래 경로를 쓴다
+export function stableNode(node: string, exists: (p: string) => boolean = existsSync): string {
+  const mise = /^(.*\/mise)\/installs\/node\/[^/]+\/bin\/node$/.exec(node)
+  const brew = /^(.*)\/Cellar\/node(?:@\d+)?\/[^/]+\/bin\/node$/.exec(node)
+  const stable = mise ? `${mise[1]}/shims/node` : brew ? `${brew[1]}/bin/node` : node
+  return exists(stable) ? stable : node
+}
+
+// PATH의 mise 설치 폴더들도 shims 한 자리로 모은다
+export function stablePath(path: string, exists: (p: string) => boolean = existsSync): string {
+  const dirs = path.split(delimiter).filter(Boolean).map((d) => {
+    const m = /^(.*\/mise)\/installs\//.exec(d)
+    return m && exists(`${m[1]}/shims`) ? `${m[1]}/shims` : d
+  })
+  return [...new Set(dirs)].join(delimiter)
+}
 
 // PATH는 켤 때의 것을 넣는다. launchd의 기본 PATH에는 claude, codex, ego-browser가 없다
 export function plist(o: { root: string; node: string; port: number; path: string; log: string }): string {
@@ -61,7 +79,7 @@ export function turnOn(root: string, port: number): void {
   mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true })
   mkdirSync(join(homedir(), 'Library', 'Logs'), { recursive: true })
   if (existsSync(p)) spawnSync('launchctl', ['bootout', `${target()}/${LABEL}`], { stdio: 'ignore' })
-  writeFileSync(p, plist({ root, node: process.execPath, port, path: process.env.PATH ?? '/usr/bin:/bin', log: logPath() }))
+  writeFileSync(p, plist({ root, node: stableNode(process.execPath), port, path: stablePath(process.env.PATH ?? '/usr/bin:/bin'), log: logPath() }))
   const r = spawnSync('launchctl', ['bootstrap', target(), p], { encoding: 'utf8' })
   if (r.status !== 0) throw new Error(`launchctl bootstrap 실패: ${r.stderr.trim()}`)
 }

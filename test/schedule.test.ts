@@ -4,6 +4,7 @@ import { GOOD_FIT_SCORE, appleScriptString, notificationText, notifyArgs, summar
 import * as s from '../src/shared/schema/index.ts'
 
 const base: ScheduleInput = {
+  task: 'find-jobs',
   schedule: { enabled: true, time: '09:00' },
   now: new Date(2026, 11, 6, 9, 30),
   runs: [],
@@ -35,6 +36,24 @@ describe('decideScheduled', () => {
     expect(decideScheduled({ ...base, attemptedDate: localDate(base.now) })).toEqual({ run: false, why: 'attempted' })
     expect(decideScheduled({ ...base, attemptedDate: '2026-12-05' })).toEqual({ run: true })
   })
+  it('공고 업데이트는 새 공고 찾기와 따로 세고, 정한 시각 뒤에 시작한 것만 오늘 몫으로 본다', () => {
+    const night: ScheduleInput = { ...base, task: 'update-jobs', schedule: { enabled: true, time: '22:00' }, now: new Date(2026, 11, 6, 22, 1) }
+    const at = (h: number, m = 0) => new Date(2026, 11, 6, h, m).toISOString()
+    expect(decideScheduled({ ...night, now: new Date(2026, 11, 6, 21, 59) })).toEqual({ run: false, why: 'not-yet' })
+    expect(decideScheduled({ ...night, runs: [{ task: 'find-jobs', startedAt: at(22) }, { task: 'update-jobs', startedAt: at(11) }] })).toEqual({ run: true })
+    expect(decideScheduled({ ...night, runs: [{ task: 'update-jobs', startedAt: at(22) }] })).toEqual({ run: false, why: 'done-today' })
+    expect(decideScheduled({ ...night, busy: true })).toEqual({ run: false, why: 'busy' })
+  })
+  it('공고 업데이트는 마지막으로 전체를 다시 읽은 날부터 정한 날수가 지나야 시작한다', () => {
+    const on = (d: number, more: object = {}) => ({ task: 'update-jobs', startedAt: new Date(2026, 11, d, 22, 0).toISOString(), refreshed: true, ...more })
+    const night = (d: number, runs: ScheduleInput['runs']) => decideScheduled({ ...base, task: 'update-jobs', schedule: { enabled: true, time: '22:00', everyDays: 4 }, now: new Date(2026, 11, d, 22, 1), runs })
+    expect(night(6, [])).toEqual({ run: true })
+    expect(night(9, [on(6)])).toEqual({ run: false, why: 'not-due' })
+    expect(night(10, [on(6)])).toEqual({ run: true })
+    // 낮에 직접 누른 전체 업데이트도 주기에 넣고, 고른 공고만 한 것과 끝까지 못 읽은 것은 넣지 않는다
+    expect(night(10, [on(6), { ...on(10), startedAt: new Date(2026, 11, 10, 11, 0).toISOString() }])).toEqual({ run: false, why: 'done-today' })
+    expect(night(10, [on(6), on(9, { partial: true }), on(9, { refreshed: false })])).toEqual({ run: true })
+  })
   it('시각 형식이 잘못되면 시작하지 않는다', () => {
     expect(decideScheduled({ ...base, schedule: { enabled: true, time: '25:00' } })).toEqual({ run: false, why: 'off' })
   })
@@ -51,6 +70,13 @@ describe('알림 문장', () => {
     const sum = summarizeRun(jobs, 'RUN-1', [{ added: 0, updated: 0 }])
     expect(sum).toEqual({ added: 3, good: 1, updated: 0 })
     expect(notificationText('find-jobs', 'done', sum)).toBe('새 공고 3건, 잘 맞는 것 1건')
+  })
+  it('대기열 수집 수를 신규 등록 수에 더하지 않는다', () => {
+    const collected = { phase: 'collect', added: 27, updated: 0 }
+    const judged = { phase: 'judge', added: 17, updated: 0 }
+    expect(summarizeRun([], 'RUN-1', [collected, judged]).added).toBe(17)
+    expect(summarizeRun([], 'RUN-1', [collected]).added).toBe(0)
+    expect(summarizeRun([], 'RUN-1', [{ added: 3, updated: 0 }]).added).toBe(3)
   })
   it('실패는 끝나지 못했다고 알린다', () => {
     expect(notificationText('find-jobs', 'failed', { added: 0, good: 0, updated: 0 })).toBe('공고 찾기가 끝나지 못했습니다')
@@ -72,6 +98,9 @@ describe('규격 호환', () => {
     const meta = { schemaVersion: 1, createdAt: '2026-12-05T11:56:04+09:00', updatedAt: '2026-12-05T11:56:04+09:00', updatedBy: 'user' }
     const st = s.settings.parse({ ...meta, defaultAgent: null, browser: 'ego-lite', mapSite: 'naver', theme: 'system' })
     expect(st.schedule).toEqual({ enabled: false, time: '09:00' })
+    expect(st.updateSchedule).toEqual({ enabled: false, time: '22:00', everyDays: 4 })
+    expect(st.updateLimit).toBe(200)
+    expect(s.settings.parse({ ...meta, defaultAgent: null, browser: 'ego-lite', mapSite: 'naver', theme: 'system', updateSchedule: { enabled: true, time: '22:00' } }).updateSchedule.everyDays).toBe(4)
     expect(st.notify).toBe(true)
     expect(s.settings.safeParse({ ...meta, defaultAgent: null, browser: 'ego-lite', mapSite: 'naver', theme: 'system', schedule: { enabled: true, time: '9:00' } }).success).toBe(false)
   })

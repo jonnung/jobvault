@@ -14,7 +14,7 @@ jobvault:
 ## 무엇을 재나
 
 - 출발지: `data/profile/preferences.json`의 `commute.from`(역 이름 수준), 이동 수단은 `commute.mode`(transit 또는 car).
-- 도착지: `data/companies/<id>.json`의 `address.text`. 비어 있으면 회사 조사에서 주소부터 채운다.
+- 도착지: `data/companies/<id>.json`의 `address.text`. 비어 있거나 구까지만 있으면 그 회사 공고의 자세한 근무지를 쓴다. 둘 다 없으면 재지 않는다. 공고 업데이트가 공고 상세의 주소로 빈 회사 주소를 채운다.
 - 다시 재는 때: `commute`가 비었거나, 출발지(`commute.from`)가 지금 설정과 다르거나, 주소가 바뀌었을 때만. 그 밖에는 건너뛴다.
 - 기본은 시간만 잰다. 실제 선로와 걷는 길 모양(`--detail`)은 사용자가 회사 화면에서 「경로 그리기」를 누를 때만 그린다. 그 회사에 저장된 구간이 있으면 네이버를 건너뛰고 모양만 그린다.
 - 지하철 선로, 역, 출구 좌표는 `data/`의 수도권 데이터를 먼저 쓰고, 거기 없는 노선과 역만 Overpass로 받는다. 데이터는 `scripts/build-rail-data.ts`로 다시 만든다(출처와 라이선스는 `data/README.md`).

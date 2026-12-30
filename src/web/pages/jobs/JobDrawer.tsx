@@ -8,15 +8,17 @@ import { Drawer, DSection, PeekLink, DecisionStrip } from '../../components/Draw
 import { Badge, Chips } from '../../components/ui.tsx'
 import { useSave, useDebounced, SaveStatus } from '../../components/forms.tsx'
 import { ApplyOriginalButton, AppliedAsk } from '../../components/ApplyButtons.tsx'
-import { TRIAGE_OPTS, useTriage, type TriageApi } from '../../components/JobTriage.tsx'
+import { useRunAgent } from '../../components/Run.tsx'
+import { KeyHint, TRIAGE_OPTS, useTriage, type TriageApi } from '../../components/JobTriage.tsx'
 import { Commute } from '../../components/CommuteLazy.tsx'
-import { api } from '../../lib/api.ts'
+import { api, errorText } from '../../lib/api.ts'
 import { href } from '../../lib/router.ts'
 import { appForJob } from '../../lib/apply.ts'
 import { daysUntil, experienceText, monthDay, monthDayTime, relativeIso } from '../../lib/format.ts'
 import { employmentLabel, remoteLabel, verdictText, verdictTone } from '../../lib/labels.ts'
 import { placeLine, stationAccess, routeText } from '../../lib/access.ts'
 import { fitLevel, type FitLevel } from '../../../shared/fit.ts'
+import { basisAt, fitIsStale } from '../../lib/freshness.ts'
 import type { Job, VaultState } from '../../lib/types.ts'
 
 const FIT_TONE: Record<FitLevel, 'good' | 'none' | 'warn'> = { high: 'good', mid: 'none', low: 'warn' }
@@ -26,15 +28,20 @@ function sideBySide(a: number, b: number): boolean {
   return a > 0 && b > 0 && Math.max(a, b) <= Math.min(a, b) * 1.6 + 1
 }
 
+// 목록에서 연 상세의 이전, 다음. at은 목록에서 몇 번째인지(0부터, 목록에 없으면 -1)
+type JobNav = { at: number; total: number; go: (delta: 1 | -1) => void }
+
 // 공고 상세. 맨 위는 「지원할까?」에 답하는 판단 띠(적합도, 마감, 출퇴근, 회사 평판),
 // 그 아래로 판단 근거, 하는 일, 자격, 회사를 읽는 차례로 둔다. 분류와 지원은 머리에 있어 어디서든 누른다
 // triage를 받으면 그 쪽(공고 목록)이 분류와 이유 묻기를 맡고, 안 받으면(겹쳐 열린 서랍) 이 서랍이 직접 한다
-export function JobDrawer({ job, state, onClose, level, triage: outer }: { job: Job; state: VaultState; onClose: () => void; level?: number; triage?: TriageApi }) {
+export function JobDrawer({ receipt, job, state, onClose, level, triage: outer, nav }: { receipt?: Awaited<ReturnType<typeof api.importJob>> | null; job: Job; state: VaultState; onClose: () => void; level?: number; triage?: TriageApi; nav?: JobNav }) {
   const own = useTriage()
   const triage = outer ?? own
   const company = state.companies[job.companyId]
   const flags = jobFlags(job)
   const changeFields = flags.isUp ? job.change!.fields : null
+  const run = useRunAgent()
+  const basis = basisAt(state)
   // 열어 보면 NEW와 UP을 끈다. 바뀐 곳은 이 창을 여는 동안 보인다
   useEffect(() => {
     if (flags.isNew || flags.isUp) void api.markViewed(job.id).catch(() => {})
@@ -59,6 +66,13 @@ export function JobDrawer({ job, state, onClose, level, triage: outer }: { job: 
           {flags.isClosed ? <Badge>마감</Badge> : null}
           {changeFields ? <Badge tone="info">바뀐 곳: {changeFields.join(', ')}</Badge> : null}
           <span style={{ flex: 1 }} />
+          {nav ? (
+            <span className="app-dnav" role="group" aria-label="목록에서 이동">
+              <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" aria-keyshortcuts="ArrowLeft" title="이전 공고 (←)" disabled={nav.at === 0 || nav.total === 0} onClick={() => nav.go(-1)}><KeyHint>←</KeyHint>이전</button>
+              {nav.at >= 0 ? <span className="app-dnav__pos">{nav.at + 1} / {nav.total}</span> : null}
+              <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" aria-keyshortcuts="ArrowRight" title="다음 공고 (→)" disabled={nav.at === nav.total - 1 || nav.total === 0} onClick={() => nav.go(1)}>다음<KeyHint>→</KeyHint></button>
+            </span>
+          ) : null}
           <button type="button" className="ui-drawer__close" aria-label="상세 닫기" onClick={onClose}><X size={20} /></button>
         </div>
         <h3 className="app-dhead__title" id={`job-title-${job.id}`}>{job.title}</h3>
@@ -66,16 +80,19 @@ export function JobDrawer({ job, state, onClose, level, triage: outer }: { job: 
           <PeekLink item={{ kind: 'company', id: job.companyId }} href={href('companies', job.companyId)}>{company?.name ?? job.companyId}</PeekLink>
           {place ? `, ${place}` : ''}
         </p>
+        {job.sources.some(x => x.skill === 'source-ninehire' || x.skill === 'source-url') || receipt || Object.values(state.runs).some(r => r.importJobId === job.id) ?
+          <ImportStatus key={job.id} job={job} state={state} receipt={receipt} /> : null}
         <CheckedLine job={job} />
         <div className="app-dhead__actions">
           <TriageControl job={job} triage={triage} showStatus={!outer} />
           <span style={{ flex: 1 }} />
+          <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => run({ task: 'rescore-jobs', ids: [job.id] })}>적합도 다시 매기기</button>
           <ApplyButton key={job.id} job={job} state={state} />
         </div>
       </header>
       <div className="ui-drawer__body app-dbody">
         <DecisionStrip label="지원 판단" cells={[
-          job.fit ? { k: '적합도', v: job.fit.score, tone: FIT_TONE[fitLevel(job.fit.score)], sub: job.fit.gaps.length ? `걸리는 점 ${job.fit.gaps.length}개` : '걸리는 점 없음' } : { k: '적합도', v: '—', sub: '아직 매기지 않음' },
+          job.fit ? { k: '적합도', v: job.fit.score, tone: FIT_TONE[fitLevel(job.fit.score)], sub: fitIsStale(job, basis) ? '지금 이력보다 먼저 매김' : job.fit.gaps.length ? `걸리는 점 ${job.fit.gaps.length}개` : '걸리는 점 없음' } : { k: '적합도', v: '—', sub: '아직 매기지 않음' },
           job.deadline.date
             ? { k: '마감', v: soon !== null && soon < 0 ? '지남' : soon === 0 ? '오늘' : `${soon}`, unit: soon !== null && soon > 0 ? '일 남음' : undefined, tone: soon !== null && soon <= 7 ? 'warn' : 'none', sub: monthDay(job.deadline.date) }
             : { k: '마감', v: job.deadline.rolling ? '상시' : '—', sub: job.deadline.rolling ? '채용 시 마감' : '적혀 있지 않음' },
@@ -152,7 +169,7 @@ function TriageControl({ job, triage, showStatus }: { job: Job; triage: TriageAp
       <div className="app-triage__btns" role="group" aria-label="이 공고를 어떻게 할까요">
         {TRIAGE_OPTS.map(([v, label, Icon, key]) => (
           <button type="button" key={v} className="ui-btn ui-btn--secondary ui-btn--sm app-triage__btn" data-kind={v} aria-pressed={job.triage === v} aria-keyshortcuts={key} title={`${label} (${key})`} onClick={(e) => triage.pick(job, v, e.currentTarget.getBoundingClientRect())}>
-            <Icon size={16} weight={job.triage === v ? 'fill' : 'regular'} aria-hidden />{label}
+            <Icon size={16} weight={job.triage === v ? 'fill' : 'regular'} aria-hidden />{label}{showStatus ? null : <KeyHint>{key.toUpperCase()}</KeyHint>}
           </button>
         ))}
       </div>
@@ -183,4 +200,39 @@ function CheckedLine({ job }: { job: Job }) {
       {monthDay(foundIso)} 찾음{again ? `, ${relativeIso(new Date(checked).toISOString())} 다시 확인` : ', 아직 다시 확인하지 않음'}
     </p>
   )
+}
+
+
+function ImportStatus({ job, state, receipt }: {
+  job: Job; state: VaultState; receipt?: Awaited<ReturnType<typeof api.importJob>> | null
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const latest = Object.values(state.runs).filter(r => r.importJobId === job.id)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id, undefined, { numeric: true }))[0]
+  const running = latest?.status === 'running'
+  const failed = latest && !running && latest.status !== 'done'
+  const notice = message ?? receipt?.warning
+  const needsRetry = failed || !job.fit || !!notice || !latest
+  async function retry() {
+    setBusy(true)
+    try {
+      const result = await api.importJob({ retryJobId: job.id })
+      setMessage(result.warning ?? (result.id ? '' : '미완료 작업이 없습니다.'))
+    } catch (e) {
+      setMessage(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="app-toolbar" role="status">
+    <span>{receipt ? receipt.created ? '신규 공고' : '기존 공고' : '공고'} {job.id}</span>
+    {running ? '평가·조사 중…' : <>
+      {failed ? latest.errors[0] || '평가·조사를 마치지 못했습니다.' : null}
+      {notice}
+      {needsRetry ? <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={busy} onClick={retry}>
+        미완료 평가·조사 재시도
+      </button> : null}
+    </>}
+  </div>
 }

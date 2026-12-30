@@ -25,7 +25,7 @@ jobvault:
 
 아래 「목록 읽는 법」, 「공고 하나 읽는 법」은 수집기가 쓰는 스크립트의 설명이자, 스크립트가 고장 났을 때 고치거나 손으로 할 때의 안내다.
 
-## 1. 조건을 목록 주소로 옮기기
+## 1. 조건을 검색으로 옮기는 법
 
 채용 목록(`https://linkareer.com/list/recruit`)은 거르기 조건을 주소 쿼리로 받는다. `data/profile/preferences.json`을 읽어 아래 표대로 주소를 만든다. 「인턴」 메뉴(`/list/intern`)는 같은 목록에 `filterBy_jobTypes=INTERN`만 건 것이라 따로 열지 않는다.
 
@@ -59,7 +59,7 @@ jobvault:
 https://linkareer.com/list/recruit?filterBy_activityTypeID=5&filterBy_categoryIDs=103001&filterBy_categoryIDs=103002&filterBy_jobTypes=NEW&filterBy_jobTypes=INTERN&filterBy_regionIDs=2&filterBy_regionIDs=9&filterBy_status=OPEN&orderBy_direction=DESC&orderBy_field=RECENT&page=1
 ```
 
-## 2. 목록 읽기
+## 2. 목록 읽는 법
 
 목록은 한 쪽에 20줄인 표다. 스크립트가 쪽 번호를 하나씩 올려 열며(쪽 사이 2초) 줄을 읽는다.
 
@@ -78,7 +78,7 @@ node .agents/skills/source-linkareer/scripts/list.ts --url "<1에서 만든 주�
 - `promoted`가 true인 줄은 거르기와 상관없이 맨 위에 끼는 「추천」 광고 자리다. 직무가 맞을 때만 상세를 연다.
 - 제목이나 `category`로 보아 개발 직무가 아닌 공고(행정직, 영업, 데이터 수집 아르바이트 등)는 상세를 열지 않고 건너뛴다. 링커리어는 개발이 아닌 공고에도 IT/개발 직무를 붙이는 일이 잦다.
 
-## 3. 공고 하나 읽기
+## 3. 공고 하나 읽는 법
 
 남은 공고마다 상세를 연다. 한 건씩 차례로 연다.
 

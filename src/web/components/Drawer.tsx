@@ -23,7 +23,13 @@ export function Drawer({ onClose, labelledBy, focusKey, level, children }: { onC
       if (openStack.length === 0) document.documentElement.style.overflow = prev
     }
   }, [])
-  useEffect(() => { box.current?.focus(); box.current?.querySelector('.ui-drawer__body')?.scrollTo(0, 0) }, [focusKey])
+  // 본문에 포커스를 두어 위아래 화살표와 스페이스로 바로 읽어 내려가게 한다
+  useEffect(() => {
+    const body = box.current?.querySelector<HTMLElement>('.ui-drawer__body')
+    if (body) body.tabIndex = -1
+    ;(body ?? box.current)?.focus({ preventScroll: true })
+    body?.scrollTo(0, 0)
+  }, [focusKey])
   return (
     <div className="ui-overlay ui-overlay--drawer" data-level={level && level > 1 ? '2' : undefined} onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <section className="ui-drawer app-drawer" role="dialog" aria-modal="true" aria-labelledby={labelledBy} tabIndex={-1} ref={box}>

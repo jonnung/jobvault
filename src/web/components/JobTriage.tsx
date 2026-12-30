@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BookmarkSimple, Clock, Prohibit, Lightbulb, HourglassMedium } from '@phosphor-icons/react'
 import type { Job } from '../lib/types.ts'
-import { SKIP_REASONS, STALE_DAYS, triagePatch, type Triage } from '../lib/triage.ts'
+import { joinReasons, SKIP_REASONS, STALE_DAYS, triagePatch, type Triage } from '../lib/triage.ts'
 import { triageLabel } from '../lib/labels.ts'
 import { api } from '../lib/api.ts'
 import { useSave } from './forms.tsx'
@@ -23,39 +23,31 @@ export type TriageApi = {
   asking: boolean
 }
 
-type Advance = (() => void) | undefined
-
-// 분류를 저장하고, 제외면 이유를 묻는다. 이유는 제외와 함께 저장하므로 이유를 안 골라도 제외는 남는다.
-// onAdvance가 돌려준 함수는 분류가 끝난 뒤(제외면 이유를 고르거나 닫은 뒤) 한 번 실행한다. 선택을 다음 공고로 넘길 때 쓴다
-export function useTriage({ onAdvance }: { onAdvance?: (job: Job, next: Triage) => Advance } = {}): TriageApi {
+// 분류를 저장한다. 제외면 먼저 이유를 묻고, 고른 뒤에 이유와 함께 한 번에 저장한다. 묻는 동안은 목록에 그대로 있고, 취소하면 아무것도 바뀌지 않는다.
+// onSave는 분류를 저장할 때 부른다(취소하면 부르지 않는다)
+export function useTriage({ onSave }: { onSave?: (job: Job) => void } = {}): TriageApi {
   const save = useSave()
-  const [ask, setAsk] = useState<{ id: string; rect: DOMRect | null; advance: Advance } | null>(null)
-  const advanceRef = useRef(onAdvance)
-  advanceRef.current = onAdvance
-  // 제외 저장이 끝난 뒤에 이유를 저장해, 두 요청의 순서가 뒤바뀌지 않게 한다
-  const last = useRef<Promise<unknown>>(Promise.resolve())
+  const [ask, setAsk] = useState<{ job: Job; rect: DOMRect | null } | null>(null)
+  const onSaveRef = useRef(onSave)
+  onSaveRef.current = onSave
   const run = save.run
 
   const pick = useCallback<PickFn>((job, v, rect) => {
     const patch = triagePatch(job.triage, v)
-    const advance = advanceRef.current?.(job, patch.triage)
-    if (patch.triage === 'skipped') setAsk({ id: job.id, rect, advance })
-    else advance?.()
-    last.current = run(() => api.patchJob(job.id, patch), patch.triage === 'new' ? '분류를 풀었습니다' : `${triageLabel[patch.triage]}로 저장했습니다`)
+    if (patch.triage === 'skipped') { setAsk({ job, rect }); return }
+    onSaveRef.current?.(job)
+    void run(() => api.patchJob(job.id, patch), patch.triage === 'new' ? '분류를 풀었습니다' : `${triageLabel[patch.triage]}로 저장했습니다`)
   }, [run])
 
-  const close = () => {
-    ask?.advance?.()
+  const skip = (reason: string | null) => {
+    if (!ask) return
+    const { job } = ask
     setAsk(null)
-  }
-  const reason = (text: string) => {
-    const id = ask?.id
-    close()
-    if (!id) return
-    last.current = last.current.then(() => run(() => api.patchJob(id, { triage: 'skipped', skipReason: text }), `제외 이유를 「${text}」로 저장했습니다`))
+    onSaveRef.current?.(job)
+    void run(() => api.patchJob(job.id, { triage: 'skipped', skipReason: reason }), reason ? `「${reason}」 이유로 제외했습니다` : '제외로 저장했습니다')
   }
 
-  return { pick, save, asking: ask !== null, askNode: ask ? <SkipAsk rect={ask.rect} onReason={reason} onClose={close} /> : null }
+  return { pick, save, asking: ask !== null, askNode: ask ? <SkipAsk rect={ask.rect} onSkip={skip} onCancel={() => setAsk(null)} /> : null }
 }
 
 // 목록 줄 끝의 분류 버튼. 줄에 올리거나 포커스가 가면 보이고, 이미 고른 분류는 늘 보인다. 눌러도 줄은 열리지 않는다
@@ -78,46 +70,72 @@ export function RowTriage({ job, onPick }: { job: Job; onPick: PickFn }) {
   )
 }
 
-// 제외를 누르면 뜨는 작은 창. 이유를 고르지 않고 닫아도 제외는 이미 되어 있다
-export function SkipAsk({ rect, onReason, onClose }: { rect: DOMRect | null; onReason: (reason: string) => void; onClose: () => void }) {
+// 단축키 표시. 버튼 이름에 섞여 읽히지 않게 화면에만 보인다
+export function KeyHint({ children }: { children: string }) {
+  return <span className="ui-kbd app-key" aria-hidden>{children}</span>
+}
+
+const OWN_KEY = String(SKIP_REASONS.length + 1)
+
+// 제외를 누르면 뜨는 작은 창. 이유를 여러 개 고르고 「제외」를 눌러야 제외된다. Esc나 바깥을 누르면 취소다.
+// 키보드: 숫자로 이유를 켜고 끄고, Enter로 제외한다
+export function SkipAsk({ rect, onSkip, onCancel }: { rect: DOMRect | null; onSkip: (reason: string | null) => void; onCancel: () => void }) {
   const box = useRef<HTMLDivElement>(null)
+  const [picked, setPicked] = useState<readonly string[]>([])
   const [typing, setTyping] = useState(false)
   const [text, setText] = useState('')
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
+  const reason = joinReasons([...SKIP_REASONS.filter((r) => picked.includes(r)), text])
+  const toggle = (r: string) => setPicked((p) => (p.includes(r) ? p.filter((x) => x !== r) : [...p, r]))
+  const live = useRef({ onCancel, onSkip, reason })
+  live.current = { onCancel, onSkip, reason }
   useEffect(() => {
-    box.current?.querySelector('button')?.focus()
-    // 서랍보다 먼저 Esc를 받아 이 창만 닫는다
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeRef.current() } }
-    const onDown = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) closeRef.current() }
+    // 닫으면 포커스를 상세 본문으로 돌려준다(목록에서 열었으면 누르던 곳). 이어서 화살표로 읽고 넘길 수 있다
+    const back = document.querySelector<HTMLElement>('.app-drawer .ui-drawer__body') ?? (document.activeElement as HTMLElement | null)
+    box.current?.focus()
+    // 서랍보다 먼저 키를 받는다. Esc는 이 창만 닫는다
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); live.current.onCancel(); return }
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
+      const el = e.target as HTMLElement
+      if (e.key === 'Enter' && live.current.reason && !el.closest('[data-own-enter]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        live.current.onSkip(live.current.reason)
+        return
+      }
+      if (el.tagName === 'INPUT') return
+      const preset = SKIP_REASONS[Number(e.key) - 1]
+      if (preset) { e.preventDefault(); toggle(preset) }
+      else if (e.key === OWN_KEY) { e.preventDefault(); setTyping(true) }
+    }
+    const onDown = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) live.current.onCancel() }
     window.addEventListener('keydown', onKey, true)
     document.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('mousedown', onDown) }
+    return () => { window.removeEventListener('keydown', onKey, true); document.removeEventListener('mousedown', onDown); back?.focus({ preventScroll: true }) }
   }, [])
   const W = 320
   const left = rect ? Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - W - 8)) : Math.max(8, (window.innerWidth - W) / 2)
   const place = rect
-    ? (rect.bottom + 8 + 200 > window.innerHeight ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 })
+    ? (rect.bottom + 8 + 280 > window.innerHeight ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 })
     : { top: 120 }
-  const submit = () => { const v = text.trim(); if (v) onReason(v) }
   return (
-    <div ref={box} className="ui-popover" role="dialog" aria-label="제외한 이유" style={{ position: 'fixed', zIndex: 'var(--z-modal)', left, width: W, ...place }}>
-      <h4 className="ui-popover__title">왜 제외했나요?</h4>
+    <div ref={box} tabIndex={-1} className="ui-popover" role="dialog" aria-label="제외하는 이유" style={{ position: 'fixed', zIndex: 'var(--z-modal)', left, width: W, outline: 'none', ...place }}>
+      <h4 className="ui-popover__title">왜 제외하나요? 여러 개 고를 수 있어요</h4>
       <div className="ui-popover__body">
+        <div className="app-skipask__list">
+          {SKIP_REASONS.map((r, i) => <button type="button" key={r} className="ui-tag ui-tag--filter" aria-pressed={picked.includes(r)} aria-keyshortcuts={String(i + 1)} onClick={() => toggle(r)}><KeyHint>{String(i + 1)}</KeyHint>{r}</button>)}
+          {typing ? null : <button type="button" className="ui-tag ui-tag--filter" data-own-enter aria-keyshortcuts={OWN_KEY} onClick={() => setTyping(true)}><KeyHint>{OWN_KEY}</KeyHint>직접 적기</button>}
+        </div>
         {typing ? (
           <div className="app-skipask__own">
-            <input className="ui-input ui-input--sm" aria-label="제외한 이유" maxLength={40} value={text} autoFocus placeholder="예: 재택 불가"
-              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }} />
-            <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!text.trim()} onClick={submit}>저장</button>
+            <input className="ui-input ui-input--sm" aria-label="직접 적는 이유" maxLength={40} value={text} autoFocus placeholder="예: 재택 불가" onChange={(e) => setText(e.target.value)} />
           </div>
-        ) : (
-          <div className="app-skipask__list">
-            {SKIP_REASONS.map((r) => <button type="button" key={r} className="ui-tag ui-tag--filter" onClick={() => onReason(r)}>{r}</button>)}
-            <button type="button" className="ui-tag ui-tag--filter" onClick={() => setTyping(true)}>직접 적기</button>
-          </div>
-        )}
+        ) : null}
       </div>
-      <div className="ui-popover__foot"><button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={onClose}>이유 없이 닫기</button></div>
+      <div className="ui-popover__foot">
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" data-own-enter onClick={onCancel}>취소<KeyHint>Esc</KeyHint></button>
+        <button type="button" className={`ui-btn ui-btn--sm ${reason ? 'ui-btn--primary' : 'ui-btn--secondary'}`} onClick={() => onSkip(reason)}>{reason ? <>제외<KeyHint>Enter</KeyHint></> : '이유 없이 제외'}</button>
+      </div>
     </div>
   )
 }

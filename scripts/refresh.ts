@@ -2,7 +2,7 @@
 //
 //   node scripts/refresh.ts --run RUN-… [--ids J-0001,J-0002] [--delay 3]
 //
-// 대상(--ids 가 없을 때): 합쳐지지 않았고, 제외하지 않았고, 열린 출처가 하나라도 있는 공고. 관심, 지원 중, 마감 임박 순으로 80곳까지
+// 대상(--ids 가 없을 때): 합쳐지지 않았고, 제외하지 않았고, 열린 출처가 하나라도 있는 공고. 관심, 지원 중, 마감 임박, 확인한 지 오래된 순으로 설정한 한도(updateLimit)까지
 // 처음 읽는 출처는 지문만 남긴다(바뀜 표시 없음). 다음부터 지문이 다르면 공고의 change에 바뀐 칸이 쌓이고 화면에 UP이 붙는다.
 //
 // 결과(표준 출력 한 줄 JSON):
@@ -10,9 +10,9 @@
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { dataRoot } from '../src/core/store.ts'
-import { applyCheck, stepRun, recordCheckFailure } from '../src/core/ops.ts'
+import { applyCheck, fillCompanyAddress, stepRun, recordCheckFailure } from '../src/core/ops.ts'
 import { refreshTargets } from '../src/core/refreshTargets.ts'
-import { fingerprint, deadlineOf, isClosed } from '../src/core/refresh.ts'
+import { addressOf, fingerprint, deadlineOf, isClosed } from '../src/core/refresh.ts'
 import { recordFailure } from '../src/core/heal.ts'
 import { skillScript } from '../src/server/healApproval.ts'
 
@@ -72,6 +72,8 @@ for (const [i, { job, src }] of targets.entries()) {
     if (recordCheckFailure(root, job.id, src.url, 'system').closedNow) closed.push(job.id)
   } else {
     const res = applyCheck(root, job.id, { url: src.url, fingerprint: fingerprint(detail), open: !isClosed(detail), deadline: deadlineOf(detail) }, 'system')
+    // 회사 주소가 비어 있으면 공고의 근무지로 채운다. 이어서 도는 출퇴근 재기가 이 주소를 쓴다
+    fillCompanyAddress(root, job.companyId, addressOf(detail), 'system')
     if (res.first) first++
     if (res.closedNow) closed.push(job.id)
     if (res.changed.length > 0) changed.push({ id: job.id, fields: res.changed })

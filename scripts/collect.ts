@@ -24,6 +24,7 @@ import { dataRoot, nowIso, abs } from '../src/core/store.ts'
 import { writeInbox } from '../src/core/inbox.ts'
 import { currentPrefsKey } from '../src/core/prefsKey.ts'
 import { filterSeen } from '../src/core/seen.ts'
+import { interleave, splitSearches } from '../src/core/listArgs.ts'
 import { stepRun } from '../src/core/ops.ts'
 import { listSkills } from '../src/core/skills.ts'
 import { recordFailure } from '../src/core/heal.ts'
@@ -103,18 +104,38 @@ const searchArgs = sep === -1 ? storedArgs() : listArgs
 const LIST_MAX = 50
 say(`${skill.label} 목록을 읽습니다(${sortUsed === 'popular' ? '인기순' : '최신순'}, 새 공고 ${limit}건까지)`)
 progress(`목록 읽는 중`)
-const listOut = runNode(script('list.ts'), [...searchArgs, '--limit', String(LIST_MAX), ...(SORTABLE.has(skillName) ? ['--sort', sortUsed] : [])], 10 * 60_000)
-const lj = listOut.json as { ok?: boolean; step?: string; message?: string; items?: unknown } | unknown[] | null
-if (!lj || (!Array.isArray(lj) && lj.ok === false)) {
-  const m = !lj ? `목록 결과를 읽지 못했습니다: ${listOut.raw.slice(0, 300)}` : `${(lj as { step?: string }).step ?? 'list'}: ${(lj as { message?: string }).message ?? ''}`
+type ListItem = { url: string; title?: string; postingId?: string; id?: string }
+function readList(args: string[], max: number): { items: ListItem[] } | { error: string; step: string } {
+  const listOut = runNode(script('list.ts'), [...args, '--limit', String(max), ...(SORTABLE.has(skillName) ? ['--sort', sortUsed] : [])], 10 * 60_000)
+  const lj = listOut.json as { ok?: boolean; step?: string; message?: string; items?: unknown } | unknown[] | null
+  if (!lj) return { step: 'list', error: `목록 결과를 읽지 못했습니다: ${listOut.raw.slice(0, 300)}` }
+  if (!Array.isArray(lj) && lj.ok === false) return { step: lj.step ?? 'list', error: `${lj.step ?? 'list'}: ${lj.message ?? ''}` }
+  const items = Array.isArray(lj) ? lj : lj.items
+  if (!Array.isArray(items)) return { step: 'list', error: '목록 결과에 공고 배열이 없습니다' }
+  return { items: items.filter((x): x is ListItem => typeof (x as { url?: unknown } | null)?.url === 'string') }
+}
+// 검색어가 여럿이면 하나씩 차례로 검색하고, 목록 50건을 검색들이 나눠 쓴다
+const searches = splitSearches(skillName, searchArgs)
+const lists: ListItem[][] = []
+const missed: { label: string; error: string }[] = []
+for (const [i, q] of searches.entries()) {
+  if (i > 0) await new Promise((r) => setTimeout(r, delayMs))
+  if (q.label) say(`검색 ${i + 1}/${searches.length}: ${q.label}`)
+  const r = readList(q.args, Math.ceil(LIST_MAX / searches.length))
+  if ('items' in r) { lists.push(r.items); continue }
+  if (r.step === 'blocked') { lists.length = 0; missed.splice(0, missed.length, { label: q.label, error: r.error }); break } // 자동 접근 확인 화면이면 상세도 열지 않고 멈춘다
+  missed.push({ label: q.label, error: r.error })
+}
+if (lists.length === 0) {
+  const m = missed[0]!.error
   progress(`목록을 읽지 못함: ${m.slice(0, 120)}`)
   // 검색 인자 문제(query)나 로그인 필요는 스크립트 고장이 아니다
   if (!/로그인|login/i.test(m)) recordFailure(ROOT, { skill: skillName, script: 'list.ts', kind: 'failed', step: 'list', message: m, input: JSON.stringify(searchArgs), runId, scriptPath: script('list.ts') })
   fail('list', m)
 }
-const items = (Array.isArray(lj) ? lj : (lj as { items?: unknown }).items) as { url?: string; title?: string; postingId?: string; id?: string }[] | undefined
-if (!Array.isArray(items)) fail('list', '목록 결과에 공고 배열이 없습니다')
-const usable = items!.filter((x): x is { url: string; title?: string; postingId?: string; id?: string } => typeof x?.url === 'string')
+for (const x of missed) say(`검색 「${x.label}」 실패: ${x.error}`)
+// 한 실행의 몫이 검색 수보다 적을 수 있다. 먼저 고를 검색을 날마다 돌려 뒤쪽 검색어도 차례가 오게 한다
+const usable = interleave(lists, Math.floor(Date.now() / 86_400_000))
 
 // 2. 이미 본 공고 거르기
 const filtered = filterSeen(root, usable)
@@ -155,7 +176,7 @@ if (usable.length === 0) recordFailure(ROOT, { skill: skillName, script: 'list.t
   }
 }
 
-const summary = `목록 ${usable.length}건, 이미 본 것 ${known.length}건, 새로 읽은 것 ${files.length}건${failed.length ? `, 못 읽은 것 ${failed.length}건` : ''}`
+const summary = `${searches.length > 1 ? `검색 ${searches.length}개, ` : ''}목록 ${usable.length}건, 이미 본 것 ${known.length}건, 새로 읽은 것 ${files.length}건${failed.length ? `, 못 읽은 것 ${failed.length}건` : ''}${missed.length ? `, 결과를 못 읽은 검색 ${missed.map((x) => `「${x.label}」`).join(' ')}` : ''}`
 if (runId) { try { stepRun(root, runId, { phase: 'collect', skill: skillName, status: failed.length > 0 && files.length === 0 ? 'failed' : 'done', added: files.length, note: summary }, 'system') } catch { /* 없어도 된다 */ } }
 say(summary)
 console.log(JSON.stringify({

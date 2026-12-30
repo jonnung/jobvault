@@ -14,3 +14,11 @@ export const isUp = (j: Changeable): boolean =>
 
 // 열린 출처가 하나라도 있는 공고. 출처가 없으면 열린 것으로 보지 않는다
 export const isOpen = (j: Sourced): boolean => j.sources.some((s) => s.open)
+
+// 공고 업데이트가 다시 읽는 출처. 합쳐졌거나 제외한 공고, 이미 닫힌 출처는 빼고,
+// 상세를 다시 읽는 스크립트가 없는 단건 등록 출처도 뺀다(읽기 실패로 마감 처리하지 않는다)
+const NO_REREAD = new Set(['source-ninehire', 'source-url'])
+export const canReread = (x: { skill: string }): boolean => !NO_REREAD.has(x.skill)
+export function updateSources<S extends { open: boolean; skill: string }>(j: { mergedInto: string | null; triage: string; sources: readonly S[] }): S[] {
+  return j.mergedInto === null && j.triage !== 'skipped' ? j.sources.filter((x) => x.open && canReread(x)) : []
+}

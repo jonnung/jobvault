@@ -244,6 +244,32 @@ describe('addApplication: 같은 공고의 지원 기록', () => {
     expect(ops.addApplication(root, { companyId: 'noeul-labs', title: '백엔드 개발자', jobId: 'J-0001' }, by)).toEqual({ id: 'A-0002', action: 'created' })
   })
 
+  it('없는 회사로는 만들지 않는다(끊긴 회사 참조를 남기지 않게)', () => {
+    let issues: { message: string }[] = []
+    try {
+      ops.addApplication(root, { companyId: 'haneul-works', title: '추천' }, by)
+    } catch (e) {
+      issues = (e as ops.ValidationError).issues
+    }
+    expect(issues.map((i) => i.message).join()).toMatch(/회사 haneul-works가 없습니다/)
+    expect(check(root).issues).toEqual([])
+  })
+
+  it('공고 없는 지원은 companyName으로 회사를 함께 만든다', () => {
+    const { id } = ops.addApplication(root, { companyId: 'haneul-works', companyName: '하늘웍스', title: '백엔드 엔지니어(제안)', channel: '제안' }, by)
+    const company = JSON.parse(readFileSync(join(root, 'companies', 'haneul-works.json'), 'utf8'))
+    const app = JSON.parse(readFileSync(join(root, 'applications', `${id}.json`), 'utf8'))
+    expect(company.name).toBe('하늘웍스')
+    expect(app).toMatchObject({ jobId: null, companyId: 'haneul-works', channel: '제안' })
+    expect(app).not.toHaveProperty('companyName')
+    expect(check(root).issues).toEqual([])
+  })
+
+  it('있는 회사면 companyName이 와도 회사를 고치지 않는다', () => {
+    ops.addApplication(root, { companyId: 'noeul-labs', companyName: '다른 이름', title: '추천' }, by)
+    expect(JSON.parse(readFileSync(join(root, 'companies', 'noeul-labs.json'), 'utf8')).name).not.toBe('다른 이름')
+  })
+
   it('공고 없는 지원은 몇 번이든 새로 만든다', () => {
     ops.addApplication(root, { companyId: 'noeul-labs', title: '추천' }, by)
     expect(ops.addApplication(root, { companyId: 'noeul-labs', title: '추천' }, by).id).toBe('A-0002')

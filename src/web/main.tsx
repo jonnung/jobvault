@@ -73,7 +73,8 @@ function App() {
   // 처음이면(나와 찾는 조건이 없으면) 처음 설정부터. 한번 시작하면 「시작하기」를 누를 때까지 유지한다
   const needsSetup = Boolean(store.state && (!store.state.singles.me || !store.state.singles.preferences))
   if (needsSetup && !inSetup) setInSetup(true)
-  if (store.state && (inSetup || route.page === 'setup')) {
+  // 프로필을 작성하기 전에도 링크를 저장하고 상세를 열 수 있다.
+  if (store.state && page !== 'jobs' && (inSetup || route.page === 'setup')) {
     return <Onboarding state={store.state} onDone={() => { setInSetup(false); window.location.hash = '#/today' }} />
   }
 

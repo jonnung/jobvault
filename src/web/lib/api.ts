@@ -9,6 +9,8 @@ export class ApiError extends Error {
   }
 }
 
+type ApiBody = { ok?: boolean; message?: string; error?: string; issues?: { path: string; message: string }[] }
+
 // 모든 요청에 x-jobvault 머리글을 붙인다. 부수 효과가 있는 GET(에이전트, 브라우저 확인, 조사 미리 보기, 고친 판 목록)은 서버가 이 머리글을 요구한다
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = body instanceof FormData
@@ -17,8 +19,8 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
     headers: { 'x-jobvault': '1', ...(isForm || body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
   })
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; issues?: { path: string; message: string }[] }
-  if (!res.ok || data.ok === false) throw new ApiError(data.message ?? `${method === 'GET' ? '읽지' : '저장하지'} 못했습니다(${res.status})`, data.issues ?? [], res.status)
+  const data = (await res.json().catch(() => ({}))) as ApiBody
+  if (!res.ok || data.ok === false) throw new ApiError(data.error ?? data.message ?? `${method === 'GET' ? '읽지' : '저장하지'} 못했습니다(${res.status})`, data.issues ?? [], res.status)
   return data as T
 }
 
@@ -28,6 +30,8 @@ export const api = {
   update: () => call<UpdateInfo | null>('GET', '/api/update'),
   checkUpdate: () => call<UpdateInfo | null>('POST', '/api/update/check'),
   applyUpdate: () => call<{ ok: true }>('POST', '/api/update/apply'),
+  importJob: (input: { url: string } | { retryJobId: string }) =>
+    call<{ jobId: string; created: boolean; warning: string | null; id: string | null }>('POST', '/api/runs', { task: 'import-job', ...input }),
   patchJob: (id: string, patch: Record<string, unknown>) => call('PATCH', `/api/jobs/${id}`, patch),
   mergeJobs: (keep: string, absorb: string) => call('POST', `/api/jobs/${keep}/merge`, { absorb }),
   markViewed: (id: string) => call('POST', `/api/jobs/${id}/viewed`),
@@ -41,6 +45,7 @@ export const api = {
   // 일부 칸만 바꾼다(준 칸만 덮고 나머지는 그대로)
   patchSingle: (name: string, partial: Record<string, unknown>) => call('PATCH', `/api/singles/${name}`, partial),
   addResume: (form: FormData) => call<{ id: string }>('POST', '/api/resumes', form),
+  setDefaultResume: (id: string) => call('POST', `/api/resumes/${id}/default`),
   setSource: (skill: string, enabled: boolean) => call('POST', `/api/sources/${skill}`, { enabled }),
   addCareer: (input: string) => call<{ action: 'added' | 'exists'; name: string }>('POST', '/api/watchlist', { input }),
   setCareerEnabled: (name: string, enabled: boolean) => call('PATCH', `/api/watchlist/${encodeURIComponent(name)}`, { enabled }),
@@ -52,9 +57,13 @@ export const api = {
   skills: () => call<SkillInfo[]>('GET', '/api/skills'),
   browser: (fresh = false) => call<BrowserInfo>('GET', `/api/browser${fresh ? '?fresh=1' : ''}`),
   agents: (fresh = false) => call<AgentInfo[]>('GET', `/api/agents${fresh ? '?fresh=1' : ''}`),
+  model: () => call<ModelInfo>('GET', '/api/model'),
+  setModelKey: (provider: string, key: string | null) => call<{ ok: true; keySet: boolean }>('PUT', '/api/model/key', { provider, key }),
+  testModel: () => call<{ ok: boolean; ms: number; error?: string }>('POST', '/api/model/test', {}),
+  listModels: (provider: string, baseUrl: string | null) => call<{ ok: true; models: string[] }>('POST', '/api/model/models', { provider, baseUrl }),
   measureCommute: (companyId: string) => call<{ started: boolean }>('POST', `/api/companies/${companyId}/commute`, {}),
   commuteMeasuring: () => call<string[]>('GET', '/api/commute/measuring'),
-  startRun: (body: { agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
+  startRun: (body: { preset?: import('../../shared/presets.ts').Tier; agent: string; task: string; target?: string | null; note?: string | null; ids?: string[]; skipLogin?: string[] }) => call<{ id: string }>('POST', '/api/runs', body),
   stopRun: (id: string) => call('POST', `/api/runs/${id}/stop`),
   // 기록 파일이 아직 없으면(404) 빈 목록, 그 밖의 실패는 오류를 던진다
   runLog: async (id: string) => {
@@ -90,7 +99,12 @@ export type LogLine = { kind: 'say' | 'tool' | 'error' | 'done'; text: string; d
 
 export type BrowserInfo = { installed: boolean; version: string | null; path: string | null }
 
-export type AgentInfo = { id: 'claude-code' | 'codex'; label: string; installed: boolean; version: string | null; auth: 'subscription' | 'free-plan' | 'api-key' | 'logged-out' | 'unknown'; plan: string | null; ready: boolean; note: string }
+
+export type ModelInfo = { config: ModelConfigInfo | null; keySet: boolean; limiter: { limit: number; max: number; active: number; queued: number; inflightTokens: number } | null }
+
+export type ModelConfigInfo = { provider: 'openai-compatible' | 'anthropic' | 'openai'; baseUrl: string; model: string; maxConcurrent: number; maxInflightTokens: number; requestsPerMinute: number | null; timeoutMs: number }
+
+export type AgentInfo = { id: 'claude-code' | 'codex' | 'model'; label: string; installed: boolean; version: string | null; auth: 'subscription' | 'free-plan' | 'api-key' | 'logged-out' | 'unknown'; plan: string | null; ready: boolean; note: string }
 
 export type SkillInfo = {
   name: string

@@ -16,7 +16,6 @@
     ],
     "deny": [
       "Edit(data/**)",
-      "Write(data/**)",
       "Bash(node *..*)"
     ]
   },

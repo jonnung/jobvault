@@ -37,7 +37,7 @@ export function Onboarding({ state, onDone }: { state: VaultState; onDone: () =>
   const loadAgents = (fresh: boolean) => api.agents(fresh).then((a) => {
     setAgents(a)
     const ready = a.filter((x) => x.ready)
-    if (ready.length > 0 && !ready.some((x) => x.id === agent)) setAgent(ready[0]!.id)
+    if (!fresh && !state.singles.settings?.defaultAgent && ready.length > 0 && !ready.some((x) => x.id === agent)) setAgent(ready[0]!.id)
   })
   useEffect(() => { void loadAgents(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -62,7 +62,7 @@ export function Onboarding({ state, onDone }: { state: VaultState; onDone: () =>
 
   const saveAgent = () => {
     if (!chosen) return
-    void agentSave.run(() => saveSettings(state.singles.settings, { defaultAgent: chosen.id })).then((ok) => { if (ok) next() })
+    void agentSave.run(() => saveSettings({ defaultAgent: chosen.id })).then((ok) => { if (ok) next() })
   }
 
   const analyze = () => {
@@ -157,6 +157,7 @@ export function Onboarding({ state, onDone }: { state: VaultState; onDone: () =>
             </>
           ) : null}
         </section>
+        {step === 0 ? <a className="ui-btn ui-btn--secondary" href="#/jobs">먼저 URL로 공고 추가하기</a> : null}
         <p className="app-saved" style={{ justifyContent: 'center' }}><LockSimple size={14} aria-hidden />입력한 내용은 data 폴더에만 저장됩니다. 에이전트에게 맡긴 내용은 그 에이전트 회사의 서비스로 전달됩니다</p>
       </div>
     </div>

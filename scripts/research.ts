@@ -8,7 +8,7 @@
 // 실행 한 번에 새로 조사하는 공고는 limitPerRun(기본 30)건이다. 대기열에 남은 공고를 먼저 세고, 남은 몫을 켠 사이트가 똑같이 나눈다.
 // 사이트들은 동시에 읽는다.
 // 검색 인자가 없거나 찾는 조건이 바뀐 소스는 건너뛰고 결과의 queryNeeded 에 적는다. 에이전트가 jv source query 로 정한 뒤 다시 돌린다.
-// 수집 스크립트(list.ts)가 없는 소스(리멤버 등)는 manual 에 적는다. 에이전트가 그 스킬의 읽기 스크립트(read.ts)로 읽는다.
+// 수집 스크립트(list.ts)가 없는 소스(리멤버 등)는 manual 에 적는다. 버튼 실행에서는 서버가 read.ts로 읽는다.
 //
 // 결과(표준 출력 한 줄 JSON):
 //   find-jobs:   {"ok":true,"task":"find-jobs","collected":[{"skill":"source-wanted","read":8,"listed":50,"failed":0}],"queryNeeded":[],"manual":["source-remember"],"failed":[…]}
@@ -20,12 +20,12 @@ import { parseArgs } from 'node:util'
 import { dataRoot, abs } from '../src/core/store.ts'
 import { listSkills } from '../src/core/skills.ts'
 import { currentPrefsKey } from '../src/core/prefsKey.ts'
-import { listInbox } from '../src/core/inbox.ts'
+import { collectionLimits, listInbox } from '../src/core/inbox.ts'
 import { prefilterInbox } from '../src/core/prefilter.ts'
 
 const ROOT = process.cwd()
 const task = process.argv[2]
-const { values } = parseArgs({ args: process.argv.slice(3), options: { run: { type: 'string' }, ids: { type: 'string' } } })
+const { values } = parseArgs({ args: process.argv.slice(3), options: { run: { type: 'string' }, ids: { type: 'string' }, skip: { type: 'string', multiple: true }, 'defer-prefilter': { type: 'boolean' } } })
 const fail = (message: string): never => {
   console.log(JSON.stringify({ ok: false, message }))
   process.exit(1)
@@ -58,7 +58,7 @@ const perSite = settings?.search?.limitPerSite ?? 30
 const perRun = settings?.search?.limitPerRun ?? 30
 const key = currentPrefsKey(root)
 
-const enabled = listSkills(ROOT).filter((x) => x.kind === 'source' && sources?.skills?.[x.name]?.enabled)
+const enabled = listSkills(ROOT).filter((x) => x.kind === 'source' && !values.skip?.includes(x.name) && sources?.skills?.[x.name]?.enabled)
 const collected: { skill: string; read: number; listed: number; failed: number }[] = []
 const queryNeeded: string[] = []
 const manual: string[] = []
@@ -72,7 +72,7 @@ const runnable = enabled.filter((sk) => {
 const queued = listInbox(root).length
 const room = Math.max(0, perRun - queued)
 if (room === 0) process.stderr.write(`collect  대기열에 공고 ${queued}건이 남아 있어 이번에는 사이트를 읽지 않고 그것부터 판단합니다\n`)
-const share = runnable.length ? Math.min(perSite, Math.ceil(room / runnable.length)) : 0
+const limits = collectionLimits(room, perSite, runnable.length, manual.length)
 
 // 진행 줄(표준 오류)은 흘려보내고 결과(표준 출력 마지막 JSON 줄)만 모은다
 const runAsync = (file: string, args: string[], timeoutMs: number) => new Promise<Record<string, unknown>>((resolve) => {
@@ -86,14 +86,14 @@ const runAsync = (file: string, args: string[], timeoutMs: number) => new Promis
     try { resolve(JSON.parse(last) as Record<string, unknown>) } catch { resolve({ ok: false, message: `결과를 읽지 못했습니다(종료 코드 ${code})` }) }
   })
 })
-if (share > 0) {
-  const results = await Promise.all(runnable.map(async (sk) => ({ sk, res: await runAsync(join(ROOT, 'scripts', 'collect.ts'), ['--skill', sk.name, ...runArgs, '--limit', String(share), '--sort', sort], 40 * 60_000) })))
+if (room > 0) {
+  const results = await Promise.all(runnable.slice(0, room).map(async (sk, i) => ({ sk, res: await runAsync(join(ROOT, 'scripts', 'collect.ts'), ['--skill', sk.name, ...runArgs, '--limit', String(limits[i]), '--sort', sort], 40 * 60_000) })))
   for (const { sk, res } of results) {
     if (res.ok === false) failed.push({ skill: sk.name, message: String(res.message ?? res.step ?? '수집 실패') })
     else collected.push({ skill: sk.name, read: Number(res.read ?? 0), listed: Number(res.listed ?? 0), failed: Array.isArray(res.failed) ? res.failed.length : 0 })
   }
 }
 // 조건과 분명히 어긋나는 공고(마감, 계약직, 인턴, 경력 하한 초과)는 에이전트에게 넘기기 전에 뺀다
-const pre = prefilterInbox(root, 'system')
-if (pre.removed.length) process.stderr.write(`collect  조건에 안 맞는 공고 ${pre.removed.length}건을 뺐습니다(${[...new Set(pre.removed.map((r) => r.note))].join(', ')}). 남은 것 ${pre.left}건\n`)
-console.log(JSON.stringify({ ok: true, task, perRun, queued, collected, prefiltered: pre.removed.length, queryNeeded, manual, failed }))
+const pre = values['defer-prefilter'] ? null : prefilterInbox(root, 'system')
+if (pre?.removed.length) process.stderr.write(`collect  조건에 안 맞는 공고 ${pre.removed.length}건을 뺐습니다(${[...new Set(pre.removed.map((r) => r.note))].join(', ')}). 남은 것 ${pre.left}건\n`)
+console.log(JSON.stringify({ ok: true, task, perRun, queued, collected, prefiltered: pre?.removed.length ?? 0, queryNeeded, manual, failed }))

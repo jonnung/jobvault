@@ -18,6 +18,16 @@ export const SUGGEST_TECH_MAX = 4
 
 export const SKIP_REASONS = ['기술 스택', '거리', '경력 조건', '회사', '직무 내용', '연봉'] as const
 export const STACK_REASON = SKIP_REASONS[0]
+// 공고의 상태를 적은 이유. 찾는 조건이 아니므로 「피할 것」으로 권하지 않는다
+const STATE_REASON = /^(마감|삭제|종료|채용\s*(마감|종료))(됨|된 공고)?$/
+
+// 제외한 이유는 여러 개를 쉼표로 이어 한 칸에 둔다(「거리, 연봉」). 하나만 적힌 예전 값도 그대로 읽힌다
+export function splitReasons(text: string | null): string[] {
+  return [...new Set((text ?? '').split(',').map((r) => r.trim()).filter(Boolean))]
+}
+export function joinReasons(reasons: readonly string[]): string | null {
+  return splitReasons(reasons.join(',')).join(', ') || null
+}
 
 // 고른 분류를 다시 고르면 분류 전으로 돌린다. 제외가 아니게 되면 이유도 비운다
 export function triagePatch(current: Triage, picked: Triage): { triage: Triage; skipReason: null } {
@@ -26,13 +36,6 @@ export function triagePatch(current: Triage, picked: Triage): { triage: Triage; 
 
 export function passesFilter(filter: TriageFilter, triage: Triage): boolean {
   return filter === 'all' ? triage !== 'skipped' : triage === filter
-}
-
-// 선택한 공고가 목록에서 빠질 때 넘어갈 곳: 바로 다음, 없으면 바로 앞, 없으면 null
-export function neighborId(ids: readonly string[], id: string): string | null {
-  const i = ids.indexOf(id)
-  if (i < 0) return null
-  return ids[i + 1] ?? ids[i - 1] ?? null
 }
 
 // 선택을 한 칸 옮긴다. 선택이 없으면 첫 공고
@@ -76,7 +79,7 @@ export function suggestAvoid({ jobs, skills, avoid, dismissed }: SuggestInput): 
   const avoided = avoid.map(norm)
   const skipped = jobs.filter((j) => j.triage === 'skipped' && j.skipReason)
 
-  const byStack = skipped.filter((j) => j.skipReason === STACK_REASON)
+  const byStack = skipped.filter((j) => splitReasons(j.skipReason).includes(STACK_REASON))
   const stack: AvoidSuggestion['items'] = []
   if (byStack.length >= STACK_SKIPS_MIN) {
     const seen = new Map<string, { label: string; n: number }>()
@@ -95,9 +98,8 @@ export function suggestAvoid({ jobs, skills, avoid, dismissed }: SuggestInput): 
 
   const presets = new Set<string>(SKIP_REASONS)
   const counts = new Map<string, { label: string; n: number }>()
-  for (const j of skipped) {
-    const r = j.skipReason!.trim()
-    if (!r || presets.has(r)) continue
+  for (const r of skipped.flatMap((j) => splitReasons(j.skipReason))) {
+    if (presets.has(r) || STATE_REASON.test(r)) continue
     counts.set(norm(r), { label: r, n: (counts.get(norm(r))?.n ?? 0) + 1 })
   }
   const custom: AvoidSuggestion['items'] = [...counts.entries()]

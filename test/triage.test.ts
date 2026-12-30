@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { neighborId, passesFilter, staleJobs, stepId, suggestAvoid, triagePatch } from '../src/web/lib/triage.ts'
+import { joinReasons, passesFilter, splitReasons, staleJobs, stepId, suggestAvoid, triagePatch } from '../src/web/lib/triage.ts'
 
 const skipped = (reason: string | null, stack: string[]) => ({ triage: 'skipped' as const, skipReason: reason, stack })
 const base = { skills: ['React', 'TypeScript'], avoid: [] as string[], dismissed: new Set<string>() }
@@ -71,6 +71,11 @@ describe('suggestAvoid: 직접 적기', () => {
     expect(suggestAvoid({ ...base, jobs }).custom.map((i) => i.text)).toEqual(['재택 불가'])
   })
 
+  it('마감이나 삭제처럼 공고의 상태를 적은 이유는 조건이 아니므로 제안하지 않는다', () => {
+    const jobs = ['마감', '마감', '삭제됨', '삭제됨', '채용 마감', '채용 마감'].map((r) => skipped(r, []))
+    expect(suggestAvoid({ ...base, jobs }).custom).toEqual([])
+  })
+
   it('고르기 목록의 이유는 직접 적은 글로 보지 않는다', () => {
     const jobs = [skipped('거리', []), skipped('거리', [])]
     expect(suggestAvoid({ ...base, jobs }).custom).toEqual([])
@@ -95,10 +100,19 @@ describe('분류 계산', () => {
     expect(passesFilter('new', 'later')).toBe(false)
   })
 
-  it('빠진 공고의 다음, 마지막이면 앞의 공고로 넘어간다', () => {
-    expect(neighborId(['a', 'b', 'c'], 'b')).toBe('c')
-    expect(neighborId(['a', 'b', 'c'], 'c')).toBe('b')
-    expect(neighborId(['a'], 'a')).toBeNull()
+  it('제외한 이유를 여러 개 한 칸에 넣고 다시 읽는다', () => {
+    expect(joinReasons(['거리', '연봉', ' 재택 불가 ', '거리', ''])).toBe('거리, 연봉, 재택 불가')
+    expect(joinReasons(['', ' '])).toBeNull()
+    expect(splitReasons('거리, 연봉')).toEqual(['거리', '연봉'])
+    expect(splitReasons('거리')).toEqual(['거리'])
+    expect(splitReasons(null)).toEqual([])
+  })
+
+  it('이유가 여럿이어도 하나씩 세어 제안한다', () => {
+    const jobs = [skipped('거리, 기술 스택', ['Java']), skipped('기술 스택, 재택 불가', ['Java']), skipped('재택 불가, 기술 스택', ['Go'])]
+    const out = suggestAvoid({ ...base, jobs })
+    expect(out.stack.map((i) => i.label)).toEqual(['Java'])
+    expect(out.custom.map((i) => i.text)).toEqual(['재택 불가'])
   })
 
   it('선택 이동은 끝에서 멈추고, 선택이 없으면 j는 처음 k는 끝', () => {

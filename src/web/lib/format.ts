@@ -31,8 +31,7 @@ export function relativeIso(iso: string | null | undefined, now = Date.now()): s
   return Number.isNaN(t) ? iso : relative(t, now)
 }
 
-export function todayIso(): string {
-  const d = new Date()
+export function todayIso(d = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 

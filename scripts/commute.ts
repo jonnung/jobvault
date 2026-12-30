@@ -2,6 +2,7 @@
 // 실제 선로와 걷는 길 모양까지 붙여(route-shape.ts) 회사 파일에 쓴다.
 //
 //   node scripts/commute.ts --run RUN-… [--ids 회사id,회사id] [--detail] [--reshape]
+//   node scripts/commute.ts --apply   재지 않고, 이미 잰 시간만 모든 공고의 적합도에 반영한다
 //   세 곳씩 함께 잰다. 잰 시간이 찾는 조건의 한도를 넘으면 그 회사 공고의 적합도에 출퇴근 감점을 한 번 넣는다
 //
 // 기본은 시간만 빠르게 잰다(공고 업데이트). --detail 은 실제 선로와 걷는 길까지 그린다(회사 화면의 「경로 그리기」 버튼).
@@ -14,13 +15,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { dataRoot, abs } from '../src/core/store.ts'
-import { stepRun, upsertCompany, patchSingle, loadJobs, setJob } from '../src/core/ops.ts'
+import { stepRun, upsertCompany, patchSingle, loadJobs, applyCommute } from '../src/core/ops.ts'
 import { computeTodo } from '../src/core/todo.ts'
+import { commuteAddress } from '../src/shared/commute.ts'
 import { recordFailure } from '../src/core/heal.ts'
 import { skillScript } from '../src/server/healApproval.ts'
 
 const ROOT = process.cwd()
-const { values } = parseArgs({ options: { run: { type: 'string' }, ids: { type: 'string' }, reshape: { type: 'boolean' }, detail: { type: 'boolean' } } })
+const { values } = parseArgs({ options: { run: { type: 'string' }, ids: { type: 'string' }, reshape: { type: 'boolean' }, detail: { type: 'boolean' }, apply: { type: 'boolean' } } })
 const root = dataRoot()
 const runId = values.run ?? null
 const say = (line: string) => process.stderr.write(`commute  ${line}\n`)
@@ -74,6 +76,12 @@ if (values.reshape) {
   process.exit(0)
 }
 
+if (values.apply) {
+  const applied = [...new Set(loadJobs(root).map((j) => j.companyId))].flatMap((id) => applyCommute(root, id, 'system'))
+  console.log(JSON.stringify({ ok: true, applied }))
+  process.exit(0)
+}
+
 // 출발지 좌표는 출발지 이름과 짝이 맞을 때만 쓴다(출발지를 바꾸고 좌표는 그대로인 경우를 막는다). 짝은 .cache/commute-origin.json 에 남긴다
 const originFile = join(ROOT, '.cache', 'commute-origin.json')
 const readOrigin = (): { root: string; from: string; coords: { lat: number; lng: number } } | null => {
@@ -86,7 +94,10 @@ const knownFrom = origin && origin.root === root && origin.from === from ? origi
 const ids = values.ids ? values.ids.split(',').map((x) => x.trim()).filter(Boolean) : null
 const targets = ids
   ? ids.map((id) => JSON.parse(readFileSync(abs(root, `companies/${id}.json`), 'utf8')) as { id: string; name: string; address: { text: string | null } })
-    .filter((c) => c.address.text).map((c) => ({ id: c.id, name: c.name, address: c.address.text! }))
+    .flatMap((c) => {
+      const address = commuteAddress(c.address.text, loadJobs(root).filter((j) => j.companyId === c.id && j.mergedInto === null).map((j) => j.location.text))
+      return address ? [{ id: c.id, name: c.name, address }] : []
+    })
   : computeTodo(root, ROOT, 'update-jobs').commute
 
 if (targets.length === 0) {
@@ -105,7 +116,8 @@ const failed: { id: string; message: string }[] = []
 const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })
 const { spawn } = await import('node:child_process')
 const route = (t: { id: string; address: string }) => new Promise<Record<string, unknown> | null>((resolve) => {
-  const toCoords = readCompany(t.id)?.address.coords
+  const known = readCompany(t.id)?.address
+  const toCoords = known?.text === t.address ? known.coords : null // 공고의 근무지로 재면 회사 좌표를 쓰지 않는다
   const coordArgs = [...(knownFrom ? ['--from-coords', `${knownFrom.lat},${knownFrom.lng}`] : []), ...(toCoords ? ['--to-coords', `${toCoords.lat},${toCoords.lng}`] : [])]
   const child = spawn(process.execPath, [script(), '--from', from, '--to', t.address, '--mode', mode, ...(values.detail ? ['--detail'] : []), ...coordArgs], { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] })
   let out = ''
@@ -155,25 +167,9 @@ const one = async (t: (typeof targets)[number]) => {
       writeFileSync(originFile, JSON.stringify({ root, from, coords: res.fromCoords }))
     }
     measured.push({ id: t.id, minutes: Number(res.minutes) })
-    penalize(t.id, Number(res.minutes))
+    applyCommute(root, t.id, 'system') // 한도를 넘으면 그 회사 공고의 적합도를 깎는다(src/shared/commute.ts)
   } catch (e) {
     failed.push({ id: t.id, message: (e as Error).message.slice(0, 200) })
-  }
-}
-
-// 적합도의 출퇴근 감점(job-fit 스킬의 기준): 한도를 넘으면 10점, 1.5배를 넘으면 25점.
-// 적합도를 매길 때 출퇴근을 몰랐던 공고(걸리는 점에 「출퇴근」이 없는 것)에만 한 번 적용한다
-// 공고 전체는 처음 필요할 때 한 번만 읽는다(회사마다 다시 읽지 않는다). 회사의 공고는 그 회사를 잴 때만 고치므로 다시 읽을 필요가 없다
-let jobsMemo: ReturnType<typeof loadJobs> | null = null
-const jobs = () => (jobsMemo ??= loadJobs(root))
-function penalize(companyId: string, minutes: number) {
-  const max = (pc as { maxMinutes?: number | null }).maxMinutes ?? null
-  if (!max || minutes <= max) return
-  const cut = minutes > max * 1.5 ? 25 : 10
-  for (const j of jobs()) {
-    if (j.companyId !== companyId || !j.fit || j.mergedInto !== null) continue
-    if (j.fit.gaps.some((g) => g.includes('출퇴근'))) continue
-    setJob(root, j.id, { fit: { ...j.fit, score: Math.max(0, j.fit.score - cut), gaps: [...j.fit.gaps, `출퇴근 ${minutes}분으로 한도 ${max}분을 넘는다`] } }, 'system')
   }
 }
 
