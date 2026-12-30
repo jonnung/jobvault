@@ -1,5 +1,5 @@
 #!/bin/sh
-# jobvault 설치: curl -fsSL https://raw.githubusercontent.com/yjun1806/jobvault/main/install.sh | sh
+# jobvault 설치: curl -fsSL https://raw.githubusercontent.com/jonnung/jobvault/main/install.sh | sh
 # 뒤에 붙인 인자는 마지막에 jobvault 로 넘긴다(예: ... | sh -s -- --demo)
 # 하는 일
 #   1. git과 Node.js(22.18 이상)가 있는지 본다. 없으면 까는 법을 알려 주고 멈춘다
@@ -9,7 +9,7 @@
 # 관리자 권한(sudo)은 쓰지 않고, 내 홈 폴더 밖에는 아무것도 쓰지 않는다.
 set -eu
 
-REPO="${JOBVAULT_REPO:-https://github.com/yjun1806/jobvault.git}"
+REPO="${JOBVAULT_REPO:-https://github.com/jonnung/jobvault.git}"
 DIR="${JOBVAULT_DIR:-$HOME/jobvault}"
 BIN="$HOME/.local/bin"
 

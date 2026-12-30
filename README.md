@@ -1,5 +1,15 @@
 # jobvault 구직관리
 
+> **이 포크에 대해**
+>
+> [원본 jobvault](https://github.com/yjun1806/jobvault)를 개인 용도에 맞게 수정했습니다. 주로 세 가지에 집중합니다.
+>
+> - **AI 실행 방식 선택** — Claude Code나 Codex CLI를 쓰거나, 로컬 모델이나 외부 모델 API를 직접 호출합니다.
+> - **공고 관리 자동화** — 새 공고 찾기와 기존 공고 갱신을 예약하고, 이력이 바뀌면 적합도를 다시 매길 수 있습니다.
+> - **공고 연속 검토** — 상세 화면을 닫지 않고 키보드로 공고를 넘기며 분류하고, 제외 사유를 여러 개 고를 수 있습니다.
+>
+> 원본과 항상 같은 기능이나 호환성을 유지하지는 않습니다.
+
 Claude Code나 Codex, 또는 직접 부르는 AI 모델이 내게 맞는 공고를 고르고 회사를 조사해 주는, 내 컴퓨터에만 남는 구직 관리 도구. 하네스(Claude Code, Codex CLI)에 붙여 쓰거나 jobvault가 모델을 직접 불러 씁니다.
 
 신입 취업 준비, 이직, 다시 시작하는 구직 모두에 씁니다. 여기저기 흩어진 공고를 모아 내게 맞는 것만 고르고, 회사를 조사하고, 지원 과정을 끝까지 관리하는 일을 내 컴퓨터의 에이전트(하네스 또는 AI 모델 직접 호출)와 함께 합니다.
@@ -97,15 +107,17 @@ jobvault는 세 가지 위에서 돕니다. 사이트는 **ego lite 브라우저
 **macOS, Linux**: 터미널에 붙여 넣으세요.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yjun1806/jobvault/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/jonnung/jobvault/main/install.sh | sh
 ```
 
-`~/jobvault`에 받고, 어느 폴더에서든 `jobvault`를 칠 수 있게 한 뒤 화면을 엽니다. 관리자 권한은 쓰지 않고 홈 폴더 밖에는 아무것도 쓰지 않습니다. 실행 전에 읽어 보고 싶으면 [install.sh](install.sh)를 보세요. 받는 폴더를 바꾸려면 앞에 `JOBVAULT_DIR=~/원하는/폴더`를 붙입니다.
+`~/jobvault`에 받고, 어느 폴더에서든 `jobvault`를 칠 수 있게 한 뒤 화면을 엽니다. 관리자 권한은 쓰지 않고 홈 폴더 밖에는 아무것도 쓰지 않습니다. 실행 전에 읽어 보고 싶으면 [install.sh](install.sh)를 보세요.
+
+이미 `~/jobvault`에 원본을 설치했다면 위 명령은 원본을 업데이트합니다. 포크를 별도로 받으려면 마지막 `| sh`를 `| JOBVAULT_DIR="$HOME/jobvault-fork" sh`로 바꾸세요. `jobvault` 바로가기는 새 설치 폴더를 가리키게 됩니다.
 
 **직접 받기(Windows 포함)**:
 
 ```bash
-git clone https://github.com/yjun1806/jobvault.git && cd jobvault && ./jobvault
+git clone https://github.com/jonnung/jobvault.git && cd jobvault && ./jobvault
 ```
 
 Windows는 받은 폴더의 `jobvault.cmd`, macOS는 `jobvault.command`를 두 번 눌러 켜도 됩니다.
